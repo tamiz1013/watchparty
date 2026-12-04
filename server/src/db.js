@@ -92,6 +92,7 @@ addColumn('media', 'ext_info', 'ext_info TEXT');
 addColumn('media', 'ext_mtime', 'ext_mtime INTEGER');
 addColumn('media', 'hidden', 'hidden INTEGER NOT NULL DEFAULT 0');
 addColumn('folders', 'ext_dir', 'ext_dir TEXT');
+addColumn('folders', 'auto_name', 'auto_name TEXT'); // name we picked; renamed by hand once it differs
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_media_ext_path ON media(ext_path) WHERE ext_path IS NOT NULL');
 
 export function newId(bytes = 9) {

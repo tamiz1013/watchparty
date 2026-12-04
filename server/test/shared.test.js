@@ -52,6 +52,9 @@ before(async () => {
   fs.copyFileSync(path.join(season, 'Some.Show.S01E02.1080p.WEB.x264-GRP.mp4'), path.join(season, 'sample.mp4'));
   fs.copyFileSync(path.join(season, 'Some.Show.S01E02.1080p.WEB.x264-GRP.mp4'), path.join(SHARED, 'Half.Done.mkv'));
   fs.writeFileSync(path.join(SHARED, 'Half.Done.mkv.aria2'), '');
+  // A bare "Season 1" folder of episodes named "Show (Year) - S01E01 - Name (quality)"
+  fs.mkdirSync(path.join(SHARED, 'Season 1'));
+  for (const ep of ['S01E01 - Pilot', 'S01E02 - Diversity Day']) fs.copyFileSync(path.join(season, 'Some.Show.S01E02.1080p.WEB.x264-GRP.mp4'), path.join(SHARED, 'Season 1', `The Office (US) (2005) - ${ep} (1080p BluRay x265 Silence).mp4`));
 
   server = spawn(process.execPath, ['src/index.js'], {
     env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, INVITE_CODE: 'x', SHARED_DIR: SHARED, SHARED_STABLE_SECONDS: '0', SHARED_SCAN_SECONDS: '1' },
@@ -70,11 +73,12 @@ let items;
 test('the folder is mirrored: series become folders, samples and unfinished downloads are skipped', async () => {
   items = await waitFor(async () => {
     const list = (await api('/api/media')).data.items;
-    return list.length === 3 && list.every((m) => m.status === 'ready') && list;
+    return list.length === 5 && list.every((m) => m.status === 'ready') && list;
   });
   const titles = items.map((m) => m.title).sort();
-  assert.deepEqual(titles, ['Big Movie (2024)', 'Some Show S01E01', 'Some Show S01E02']);
-  const folders = (await api('/api/folders')).data.items;
+  assert.deepEqual(titles, ['Big Movie (2024)', 'Some Show S01E01', 'Some Show S01E02', 'The Office (US) S01E01 - Pilot', 'The Office (US) S01E02 - Diversity Day']);
+  const folders = (await api('/api/folders')).data.items.filter((f) => f.name !== 'The Office (US) - Season 1');
+  assert.ok((await api('/api/folders')).data.items.some((f) => f.name === 'The Office (US) - Season 1'));
   assert.deepEqual(folders.map((f) => f.name), ['Some Show S01']);
   const movie = items.find((m) => m.title === 'Big Movie (2024)');
   assert.equal(movie.folderId, null, 'a single movie sits at the top level');
@@ -117,7 +121,7 @@ test('direct, repackaged and converted streams; subtitles from the Subs folder',
 });
 
 test('uploads are saved into the shared folder, inside the chosen folder', async () => {
-  const folder = (await api('/api/folders')).data.items[0];
+  const folder = (await api('/api/folders')).data.items.find((f) => f.name === 'Some Show S01');
   const src = path.join(TMP, 'upload.mp4');
   clip(src, { seconds: 3 });
   const bytes = new Uint8Array(fs.readFileSync(src));

@@ -56,12 +56,34 @@ export function slugify(title) {
   );
 }
 
-/** "The.Matrix.1999.1080p.BluRay.x264.mkv" -> "The Matrix (1999)" */
+const QUALITY = /[\s([{-]*\b(1080p|720p|480p|576p|2160p|4k|uhd|x264|x265|h264|h265|h 264|h 265|hevc|avc|10bit|8bit|hdr|hdr10|dv|bluray|blu-ray|brrip|bdrip|web-?dl|webrip|web|hdrip|dvdrip|hdtv|pdtv|xvid|divx|amzn|nf|dsnp|hmax|aac\d?|ac3|eac3|ddp?\d?|ddp?5 1|atmos|mp4|mkv|repack|proper|internal)\b.*$/i;
+
+/**
+ * "The.Matrix.1999.1080p.BluRay.x264.mkv"                    -> "The Matrix (1999)"
+ * "The Office (US) (2005) - S01E01 - Pilot (1080p x265).mkv" -> "The Office (US) S01E01 - Pilot"
+ */
 export function titleFromFilename(name) {
   let base = path.basename(name, path.extname(name)).replace(/[._]+/g, ' ');
+  const ep = base.match(/\bS(\d{1,2}) ?E(\d{1,3})\b/i);
+  if (ep) {
+    const show = base
+      .slice(0, ep.index)
+      .replace(/\(?\b(19|20)\d{2}\b\)?/g, '')
+      .replace(/[\s\-–([{]+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const rest = base
+      .slice(ep.index + ep[0].length)
+      .replace(/^[\s\-–]+/, '')
+      .replace(QUALITY, '')
+      .replace(/[\s\-–([{]+$/, '')
+      .trim();
+    const code = `S${ep[1].padStart(2, '0')}E${ep[2].padStart(2, '0')}`;
+    return [show, code].filter(Boolean).join(' ') + (rest ? ` - ${rest}` : '');
+  }
   const year = base.match(/\b(19|20)\d{2}\b/);
   if (year && year.index > 0) base = `${base.slice(0, year.index).replace(/[\s([{-]+$/, '').trim()} (${year[0]})`;
-  base = base.replace(/[\s([{-]*\b(1080p|720p|480p|2160p|4k|x264|x265|h264|h265|hevc|10bit|bluray|brrip|web-?dl|webrip|web|hdrip|dvdrip|hdtv|aac\d?|ac3|ddp?5 1)\b.*$/i, '').trim();
+  base = base.replace(QUALITY, '').trim();
   return base || 'Untitled video';
 }
 

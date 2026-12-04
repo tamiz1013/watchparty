@@ -51,16 +51,33 @@ const toRel = (abs) => path.relative(config.sharedDir, abs).split(path.sep).join
 const folderByExtDir = db.prepare('SELECT * FROM folders WHERE ext_dir = ?');
 const getFolder = db.prepare('SELECT * FROM folders WHERE id = ?');
 
-/** "Rick.and.Morty.S04.1080p.BluRay.x265-RARBG" -> "Rick and Morty S04" */
-export function folderTitle(dirName) {
-  return titleFromFilename(`${dirName}.dir`).slice(0, 60);
+/**
+ * "Rick.and.Morty.S04.1080p.BluRay.x265-RARBG" -> "Rick and Morty S04"
+ * "Season 1" holding The Office episodes        -> "The Office (US) - Season 1"
+ */
+export function folderTitle(dirName, sampleFile) {
+  const name = titleFromFilename(`${dirName}.dir`);
+  if (sampleFile && /^(season|series|s)\s*\d+$/i.test(name)) {
+    const show = titleFromFilename(path.posix.basename(sampleFile)).split(/ S\d{2}E\d{2}/)[0];
+    if (show && show !== titleFromFilename(path.posix.basename(sampleFile))) return `${show} - ${name}`.slice(0, 60);
+  }
+  return name.slice(0, 60);
 }
 
-function ensureExtFolder(relDir, parentId) {
+function ensureExtFolder(relDir, parentId, sampleFile) {
+  const wanted = folderTitle(path.posix.basename(relDir), sampleFile);
   const existing = folderByExtDir.get(relDir);
-  if (existing) return existing.id;
+  if (existing) {
+    // Better automatic names reach folders nobody renamed by hand.
+    const auto = existing.auto_name ?? existing.name;
+    if (existing.name === auto && wanted !== existing.name) {
+      db.prepare('UPDATE folders SET name = ?, auto_name = ? WHERE id = ?').run(wanted, wanted, existing.id);
+      mediaEvents.emit('folders');
+    } else if (existing.auto_name === null) db.prepare('UPDATE folders SET auto_name = ? WHERE id = ?').run(auto, existing.id);
+    return existing.id;
+  }
   const id = newId(6);
-  db.prepare('INSERT INTO folders (id, name, parent_id, ext_dir, created_at) VALUES (?, ?, ?, ?, ?)').run(id, folderTitle(path.posix.basename(relDir)), parentId, relDir, Date.now());
+  db.prepare('INSERT INTO folders (id, name, auto_name, parent_id, ext_dir, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, wanted, wanted, parentId, relDir, Date.now());
   mediaEvents.emit('folders');
   return id;
 }
@@ -117,7 +134,7 @@ function folderFor(rel, counts) {
   let parentId = null;
   for (let i = 0; i < parts.length; i++) {
     const dir = parts.slice(0, i + 1).join('/');
-    if ((counts.get(dir) || 0) >= 2) parentId = ensureExtFolder(dir, parentId);
+    if ((counts.get(dir) || 0) >= 2) parentId = ensureExtFolder(dir, parentId, rel);
   }
   return parentId;
 }
@@ -141,7 +158,7 @@ export function registerSharedFile(rel, { folderId = null, uploaderId = null, ti
     ext_path: rel,
     ext_mtime: Math.floor(st.mtimeMs),
     folder_id: folderId,
-    ext_info: JSON.stringify({ autoFolder }),
+    ext_info: JSON.stringify({ autoFolder, autoTitle: title ? undefined : titleFromFilename(path.posix.basename(rel)) }),
     created_at: Date.now(),
   });
   mediaEvents.emit('changed', id);
@@ -179,7 +196,7 @@ function scanOnce() {
     }
   }
 
-  const known = new Map(db.prepare('SELECT id, ext_path, ext_mtime, size, folder_id, ext_info, hidden FROM media WHERE ext_path IS NOT NULL').all().map((r) => [r.ext_path, r]));
+  const known = new Map(db.prepare('SELECT id, title, ext_path, ext_mtime, size, folder_id, ext_info, hidden FROM media WHERE ext_path IS NOT NULL').all().map((r) => [r.ext_path, r]));
   const seen = new Set();
   let added = 0;
   const now = Date.now();
@@ -199,6 +216,14 @@ function scanOnce() {
     const wanted = folderFor(f.rel, counts);
     if (wanted !== info.autoFolder && (row.folder_id || null) === (info.autoFolder || null)) {
       db.prepare('UPDATE media SET folder_id = ?, ext_info = ? WHERE id = ?').run(wanted, JSON.stringify({ ...info, autoFolder: wanted }), row.id);
+      Object.assign(info, { autoFolder: wanted });
+      mediaEvents.emit('changed', row.id);
+    }
+    // Same for titles: improve automatic ones, never touch ones set by hand.
+    const autoTitle = info.autoTitle ?? row.title;
+    const wantedTitle = titleFromFilename(path.posix.basename(f.rel));
+    if (row.title === autoTitle && wantedTitle !== row.title) {
+      db.prepare('UPDATE media SET title = ?, ext_info = ? WHERE id = ?').run(wantedTitle, JSON.stringify({ ...info, autoTitle: wantedTitle }), row.id);
       mediaEvents.emit('changed', row.id);
     }
     // Replaced or finished downloading since the last probe.
@@ -371,7 +396,6 @@ async function probeOne(id) {
   const textSub = info.streams.find((s) => s.codec_type === 'subtitle' && TEXT_SUBS.has(s.codec_name) && /^(en|eng|)$/i.test(s.tags?.language || ''));
   const hdr = HDR_TRANSFERS.has(video.color_transfer);
   const ext = {
-    ...safeJson(row.ext_info),
     container: String(info.format?.format_name || ''),
     startTime: Number(info.format?.start_time || 0) || 0,
     v: { idx: video.index, codec: video.codec_name, tag: video.codec_tag_string, profile: video.profile, pixFmt: video.pix_fmt, bits, hdr, w: video.width, h: video.height },
@@ -390,9 +414,12 @@ async function probeOne(id) {
     /* thumbnail is optional */
   }
 
+  // Re-read: a scan may have updated the automatic title/folder meanwhile.
+  const fresh = safeJson(db.prepare('SELECT ext_info FROM media WHERE id = ?').get(id)?.ext_info);
+  if (fresh.sub?.cached) ext.sub = fresh.sub; // subtitles someone added by hand win
   db.prepare(
     `UPDATE media SET status = 'ready', progress = 1, error = NULL, duration = ?, width = ?, height = ?, size = ?, ext_mtime = ?, ext_info = ?, thumb_file = ?, subtitle_file = ? WHERE id = ?`
-  ).run(duration || null, video.width || null, video.height || null, st.size, Math.floor(st.mtimeMs), JSON.stringify(ext), thumb, ext.sub ? 'shared' : null, id);
+  ).run(duration || null, video.width || null, video.height || null, st.size, Math.floor(st.mtimeMs), JSON.stringify({ ...fresh, ...ext }), thumb, ext.sub ? 'shared' : null, id);
 }
 
 export function safeJson(text) {
