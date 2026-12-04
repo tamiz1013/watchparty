@@ -105,7 +105,7 @@ export function request(event, payload, timeout = 8000) {
     const args = payload === undefined ? [event] : [event, payload];
     socket.timeout(timeout).emit(...args, (err, res) => {
       if (err) return reject(new Error('The server did not answer in time'));
-      if (res?.error) return reject(new Error(res.error));
+      if (res?.error) return reject(Object.assign(new Error(res.error), { code: res.code, data: res }));
       resolve(res);
     });
   });

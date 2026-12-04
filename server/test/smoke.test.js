@@ -222,26 +222,31 @@ test('folders: create, nest, move videos, delete keeps videos; inbox sub-folders
   assert.equal(after.folderId, f1.data.item.id);
 });
 
-test('guests join one room with just a name and cannot change the library', async () => {
-  const other = await api('/api/rooms', { token: alice.token, method: 'POST', body: { name: 'Private' } });
+test('guests sign in with just a name and can use every public room', async () => {
   assert.equal((await api(`/api/public/rooms/${roomId}`)).data.name, 'Movie night');
   assert.equal((await api('/api/public/rooms/nope')).status, 404);
-  assert.equal((await api('/api/auth/guest', { method: 'POST', body: { displayName: '', roomId } })).status, 400);
+  assert.equal((await api('/api/auth/guest', { method: 'POST', body: { displayName: '' } })).status, 400);
   assert.equal((await api('/api/auth/guest', { method: 'POST', body: { displayName: 'Sam', roomId: 'nope' } })).status, 404);
-  const g = await api('/api/auth/guest', { method: 'POST', body: { displayName: 'Sam', roomId } });
+  // no room link needed
+  const g = await api('/api/auth/guest', { method: 'POST', body: { displayName: 'Sam' } });
   assert.equal(g.status, 201);
   assert.equal(g.data.user.isGuest, true);
+  assert.equal(g.data.room, null);
   const token = g.data.token;
 
-  // read-only access to the library, own room only
+  const other = await api('/api/rooms', { token: bob.token, method: 'POST', body: { name: 'Second' } });
+  assert.equal(other.data.item.isPrivate, false, 'rooms are public by default');
+  // read-only access to the library, every public room
   assert.equal((await api('/api/media', { token })).status, 200);
   assert.equal((await api('/api/folders', { token })).status, 200);
-  assert.deepEqual((await api('/api/rooms', { token })).data.items.map((r) => r.id), [roomId]);
+  const visible = (await api('/api/rooms', { token })).data.items.map((r) => r.id);
+  assert.ok(visible.includes(roomId) && visible.includes(other.data.item.id));
   for (const [p, method, body] of [
     ['/api/uploads', 'POST', { filename: 'x.mp4', size: 1 }],
     ['/api/folders', 'POST', { name: 'x' }],
     ['/api/rooms', 'POST', { name: 'x' }],
     ['/api/auth/invite', 'GET'],
+    [`/api/rooms/${roomId}/invites`, 'POST', { userId: bob.user.id }],
   ]) {
     assert.equal((await api(p, { token, method, body })).status, 403, `${method} ${p}`);
   }
@@ -250,12 +255,80 @@ test('guests join one room with just a name and cannot change the library', asyn
 
   const s = io(BASE, { auth: { token }, transports: ['websocket'] });
   await once(s, 'connect');
-  assert.match((await emit(s, 'room:join', { roomId: other.data.item.id })).error, /Guests/);
+  assert.ok((await emit(s, 'room:join', { roomId: other.data.item.id })).room);
   const joined = await emit(s, 'room:join', { roomId });
   assert.ok(joined.members.some((m) => m.isGuest && m.displayName === 'Sam'));
   // guests can still control playback with everyone
   assert.ok((await emit(s, 'player:load', { source: { kind: 'youtube', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'x' } })).ok);
   s.close();
+});
+
+test('private rooms: only the creator, admins and invited people see and join them', async () => {
+  const g = (await api('/api/auth/guest', { method: 'POST', body: { displayName: 'Kim' } })).data;
+  const priv = (await api('/api/rooms', { token: bob.token, method: 'POST', body: { name: 'Bob only', isPrivate: true } })).data.item;
+  assert.equal(priv.isPrivate, true);
+  assert.equal(priv.canManage, true);
+  const ids = async (t) => (await api('/api/rooms', { token: t })).data.items.map((r) => r.id);
+  assert.ok((await ids(alice.token)).includes(priv.id), 'admins see every room');
+  assert.ok(!(await ids(g.token)).includes(priv.id), 'hidden from people not invited');
+  assert.equal((await api(`/api/rooms/${priv.id}`, { token: g.token })).data.item.canAccess, false);
+
+  const sg = io(BASE, { auth: { token: g.token }, transports: ['websocket'] });
+  const sb = io(BASE, { auth: { token: bob.token }, transports: ['websocket'] });
+  await Promise.all([once(sg, 'connect'), once(sb, 'connect')]);
+  const denied = await emit(sg, 'room:join', { roomId: priv.id });
+  assert.equal(denied.code, 'private');
+  assert.equal(denied.room.name, 'Bob only');
+
+  // knocking reaches the people inside who can invite
+  assert.ok((await emit(sb, 'room:join', { roomId: priv.id })).room.canInvite);
+  const knock = once(sb, 'room:knock');
+  assert.equal((await emit(sg, 'room:knock', { roomId: priv.id })).delivered, 1);
+  assert.equal((await knock).user.displayName, 'Kim');
+
+  // an invitation shows up at once and opens the door
+  const invited = once(sg, 'room:invited');
+  const listed = once(sg, 'rooms:list');
+  assert.equal((await api(`/api/rooms/${priv.id}/invites`, { token: bob.token, method: 'POST', body: { userId: g.user.id } })).status, 201);
+  assert.equal((await invited).room.name, 'Bob only');
+  assert.ok((await listed).some((r) => r.id === priv.id && r.invited));
+  assert.ok((await emit(sg, 'room:join', { roomId: priv.id })).room);
+  assert.ok((await api(`/api/rooms/${priv.id}/invites`, { token: bob.token })).data.items.some((u) => u.id === g.user.id));
+
+  // taking the invitation back takes them out of the room
+  const lost = once(sg, 'room:access-lost');
+  assert.equal((await api(`/api/rooms/${priv.id}/invites/${g.user.id}`, { token: alice.token, method: 'DELETE' })).status, 204);
+  assert.equal((await lost).id, priv.id);
+  assert.equal((await emit(sg, 'room:join', { roomId: priv.id })).code, 'private');
+
+  // only the creator or an admin changes privacy; people inside keep their seat
+  const pub = (await api('/api/rooms', { token: bob.token, method: 'POST', body: { name: 'Open' } })).data.item;
+  assert.ok((await emit(sg, 'room:join', { roomId: pub.id })).room);
+  assert.equal((await api(`/api/rooms/${pub.id}`, { token: g.token, method: 'PATCH', body: { isPrivate: true } })).status, 403);
+  assert.equal((await api(`/api/rooms/${pub.id}`, { token: bob.token, method: 'PATCH', body: { isPrivate: true } })).data.item.isPrivate, true);
+  assert.ok((await ids(g.token)).includes(pub.id), 'whoever was inside was invited');
+  sg.close();
+  sb.close();
+});
+
+test('everyone is listed with who is online; admins can remove people', async () => {
+  const g = (await api('/api/auth/guest', { method: 'POST', body: { displayName: 'Lee' } })).data;
+  const sg = io(BASE, { auth: { token: g.token }, transports: ['websocket'] });
+  await once(sg, 'connect');
+  const people = (await api('/api/users', { token: bob.token })).data.items;
+  const lee = people.find((u) => u.id === g.user.id);
+  assert.ok(lee && lee.isGuest && lee.online && lee.username === null);
+  assert.ok(people.some((u) => u.displayName === 'Alice' && u.isAdmin));
+  assert.ok(people.find((u) => u.id === bob.user.id).isYou);
+
+  assert.equal((await api(`/api/users/${g.user.id}`, { token: bob.token, method: 'DELETE' })).status, 403);
+  assert.equal((await api(`/api/users/${alice.user.id}`, { token: alice.token, method: 'DELETE' })).status, 400);
+  const removed = once(sg, 'session:removed');
+  assert.equal((await api(`/api/users/${g.user.id}`, { token: alice.token, method: 'DELETE' })).status, 204);
+  await removed;
+  assert.equal((await api('/api/rooms', { token: g.token })).status, 401, 'signed out at once');
+  assert.ok(!(await api('/api/users', { token: bob.token })).data.items.some((u) => u.id === g.user.id));
+  sg.close();
 });
 
 test('browser version and network info are served', async () => {

@@ -7,6 +7,8 @@ import { YouTubeEmbedPlayer, youtubeId } from '../players/youtube-embed.js';
 import { Voice } from '../voice.js';
 import { openLibrary } from '../library.js';
 import { playlistFor } from '../episodes.js';
+import { openPeople } from '../people.js';
+import { openAudioSettings } from '../devices.js';
 
 const REACTIONS = ['😂', '❤️', '😮', '😱', '👏', '🔥', '😢', '🍿'];
 const SIDEBAR_KEY = 'watchparty.sidebar';
@@ -33,10 +35,12 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   let localPlayer = null;
   let embedPlayer = null; // YouTube embed
   let typingTimer = null;
+  let gated = false; // waiting outside a private room
   let lastTypingSent = 0;
 
   // ---------------------------------------------------------------- DOM
   const titleSub = h('span.sub');
+  const privacyEl = h('span.room-privacy');
   const connEl = h('span.conn');
   const stage = h('div.stage');
   const overlay = h('div.overlay');
@@ -86,7 +90,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     'div.topbar',
     h('button.btn.icon.sm.ghost', { title: 'Back to rooms', onclick: () => leave() }, icon('back')),
     brand({ compact: true, onClick: () => leave() }),
-    h('div.title', h('span.room-name', '…'), titleSub),
+    h('div.title', privacyEl, h('span.room-name', '…'), titleSub),
     h('div.spacer'),
     connEl,
     h('button.btn.sm.primary', { onclick: (e) => openSourceMenu(e.currentTarget) }, icon('play'), 'Watch'),
@@ -447,7 +451,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     } else if (!voice.active) {
       clear(
         voicePanel,
-        h('div.voice-title', h('span', 'Voice'), h('span', inVoice.length ? `${inVoice.length} talking` : '')),
+        h('div.voice-title', h('span', 'Voice'), h('span', inVoice.length ? `${inVoice.length} talking` : ''), devicesBtn()),
         inVoice.length ? people : null,
         h('button.btn.on-green', { onclick: () => joinVoice() }, icon('phone'), 'Join voice'),
         h('div.hint', '🎧 Use headphones so the movie does not echo.')
@@ -455,7 +459,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     } else {
       clear(
         voicePanel,
-        h('div.voice-title', h('span', 'Voice connected'), h('span.dot.ok')),
+        h('div.voice-title', h('span', 'Voice connected'), h('span.dot.ok'), devicesBtn()),
         people,
         h(
           'div.row',
@@ -465,6 +469,10 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
         )
       );
     }
+  }
+
+  function devicesBtn() {
+    return h('button.btn.icon.xs.ghost.devices-btn', { title: 'Microphone and speakers', onclick: () => openAudioSettings() }, icon('settings'));
   }
 
   async function joinVoice() {
@@ -486,12 +494,87 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   function invite(anchor) {
     const link = `${shareServer}/room/${encodeURIComponent(roomId)}`;
     const guestLink = `${shareServer}/join/${encodeURIComponent(roomId)}`;
-    const items = [{ label: 'Copy guest link (just a name, no account)', icon: 'users', onClick: () => copyText(guestLink, 'Guest link copied — anyone with it can join this room') }];
+    const items = [];
+    if (room?.canInvite) items.push({ label: 'Invite people from this server…', icon: 'userPlus', onClick: () => openPeople({ room, onOpenRoom: null }) });
+    items.push({
+      label: room?.isPrivate ? 'Copy guest link (they ask, you let them in)' : 'Copy guest link (just a name, no account)',
+      icon: 'users',
+      onClick: () => copyText(guestLink, room?.isPrivate ? 'Guest link copied — you’ll get a “let in” prompt when they arrive' : 'Guest link copied — anyone with it can join this room'),
+    });
     if (!me.isGuest) {
       items.push({ label: 'Copy room link (for friends with an account)', icon: 'link', onClick: () => copyText(link, 'Room link copied') });
       items.push({ label: 'Copy server address', icon: 'copy', onClick: () => copyText(shareServer, 'Server address copied') });
     }
+    if (room?.canManage) {
+      items.push('-', {
+        label: room.isPrivate ? 'Make room public' : 'Make room private',
+        icon: room.isPrivate ? 'globe' : 'lock',
+        onClick: () =>
+          api(`/api/rooms/${encodeURIComponent(roomId)}`, { method: 'PATCH', body: { isPrivate: !room.isPrivate } })
+            .then(({ item }) => toast(item.isPrivate ? 'The room is private: only invited people can join. Everyone here keeps their seat.' : 'The room is public: everyone on the server can join', 'success', 5000))
+            .catch((err) => toast(err.message, 'error')),
+      });
+    }
     popupMenu(anchor, items);
+  }
+
+  function renderTitle() {
+    view.querySelector('.room-name').textContent = room.name;
+    document.title = `${room.name} — WatchParty`;
+    clear(privacyEl, room.isPrivate ? h('span.tag', { title: 'Private: only invited people can join' }, icon('lock'), 'Private') : null);
+  }
+
+  /** A private room we may not enter (yet): ask to join, or wait for an invite. */
+  function privateGate(name) {
+    return new Promise((resolve) => {
+      const statusEl = h('p.hint');
+      const askBtn = h(
+        'button.btn.primary.lg',
+        {
+          onclick: async () => {
+            askBtn.disabled = true;
+            try {
+              const res = await request('room:knock', { roomId });
+              if (res.allowed) return done('in');
+              statusEl.textContent = res.waiting
+                ? 'Still waiting for someone to let you in…'
+                : res.delivered
+                  ? 'Asked! You’ll go in by yourself as soon as someone lets you in.'
+                  : 'Nobody who can let you in is in the room right now. Ask a friend to invite you: you’ll go in by yourself once they do.';
+            } catch (err) {
+              statusEl.textContent = err.message;
+            }
+            setTimeout(() => (askBtn.disabled = false), 20000);
+          },
+        },
+        icon('bell'),
+        'Ask to join'
+      );
+      const gate = h(
+        'div.gate',
+        h(
+          'div.gate-card',
+          h('div.gate-ic', icon('lock')),
+          h('h2', name || 'Private room'),
+          h('p.muted', 'This room is private. Ask to join and someone inside can let you in, or ask a friend to invite you.'),
+          h('div.row', { style: { gap: '10px', justifyContent: 'center' } }, askBtn, h('button.btn.lg', { onclick: () => done('back') }, 'Back to home')),
+          statusEl
+        )
+      );
+      root.replaceChildren(gate);
+      const onInvited = ({ room: r }) => r.id === roomId && done('in');
+      const onList = (list) => list.some((r) => r.id === roomId) && done('in');
+      const onPop = () => done('gone');
+      socket.on('room:invited', onInvited);
+      socket.on('rooms:list', onList);
+      window.addEventListener('popstate', onPop);
+      function done(result) {
+        socket.off('room:invited', onInvited);
+        socket.off('rooms:list', onList);
+        window.removeEventListener('popstate', onPop);
+        resolve(result);
+      }
+    });
   }
 
   // ---------------------------------------------------------------- connection
@@ -506,8 +589,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     selfSocketId = res.selfSocketId;
     members = res.members;
     messages = res.messages;
-    view.querySelector('.room-name').textContent = room.name;
-    document.title = `${room.name} — WatchParty`;
+    renderTitle();
     renderMessages();
     renderPeople();
     renderVoice();
@@ -551,7 +633,18 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     toast('This room was deleted', 'error');
     leave();
   });
+  on('room:updated', ({ id, name, isPrivate }) => {
+    if (id !== roomId || !room) return;
+    room = { ...room, name, isPrivate };
+    renderTitle();
+  });
+  on('room:access-lost', ({ id, reason }) => {
+    if (id !== roomId) return;
+    toast(reason || 'You no longer have access to this room', 'error', 6000);
+    leave();
+  });
   on('connect', async () => {
+    if (gated) return;
     setConn();
     const wasInVoice = voice.active;
     voice.leave();
@@ -559,6 +652,11 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
       await join();
       if (wasInVoice) joinVoice();
     } catch (err) {
+      if (err.code === 'private') {
+        if (!room) return; // first load: the private-room page explains it
+        toast('This room is now private and you are not on the guest list', 'error', 6000);
+        return leave();
+      }
       toast(err.message, 'error');
     }
   });
@@ -628,9 +726,32 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   try {
     await join();
   } catch (err) {
-    toast(err.message, 'error');
-    leave();
-    return () => {};
+    if (err.code !== 'private') {
+      toast(err.message, 'error');
+      leave();
+      return () => {};
+    }
+    gated = true;
+    const result = await privateGate(err.data?.room?.name);
+    gated = false;
+    if (result === 'gone') {
+      left = true;
+      destroy();
+      return () => {};
+    }
+    if (result === 'back') {
+      leave();
+      return () => {};
+    }
+    root.replaceChildren(view);
+    try {
+      await join();
+      toast(`You’re in “${room.name}”`, 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+      leave();
+      return () => {};
+    }
   }
   // Came from watching alone: bring the video along, paused where you were.
   if (startWith && !sync.state?.source) {

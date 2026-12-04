@@ -118,7 +118,9 @@ authRouter.patch('/me', requireAuth, async (req, res) => {
   res.json({ user: publicUser(getUser.get(req.user.id)) });
 });
 
-// Guest join: just a name and a room link. The guest can only enter that room.
+// Guest join: just a name. Guests can watch on their own and join every public
+// room, plus private rooms someone invites them to. A room link (optional)
+// only says where to go first: a link alone never opens a private room.
 const guestHits = new Map(); // ip -> [timestamps]
 authRouter.post('/guest', (req, res) => {
   if (!config.allowGuests) return res.status(403).json({ error: 'Guest access is turned off on this server' });
@@ -130,8 +132,8 @@ authRouter.post('/guest', (req, res) => {
   const name = String(req.body?.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 32);
   if (name.length < 2) return res.status(400).json({ error: 'Enter your name (at least 2 characters)' });
   const roomId = String(req.body?.roomId || '').trim();
-  const room = db.prepare('SELECT id, name FROM rooms WHERE id = ?').get(roomId);
-  if (!room) return res.status(404).json({ error: 'That room link is not valid (the room may have been deleted)' });
+  const room = roomId ? db.prepare('SELECT id, name, is_private FROM rooms WHERE id = ?').get(roomId) : null;
+  if (roomId && !room) return res.status(404).json({ error: 'That room link is not valid (the room may have been deleted)' });
 
   const id = newId();
   const user = {
@@ -142,14 +144,14 @@ authRouter.post('/guest', (req, res) => {
     color: pickColor(name.toLowerCase() + id),
     is_admin: 0,
     is_guest: 1,
-    guest_room: room.id,
+    guest_room: room?.id || null,
     created_at: Date.now(),
   };
   db.prepare(
     `INSERT INTO users (id, username, display_name, password_hash, color, is_admin, is_guest, guest_room, created_at)
      VALUES (@id, @username, @display_name, @password_hash, @color, @is_admin, @is_guest, @guest_room, @created_at)`
   ).run(user);
-  res.status(201).json({ token: signToken(user), user: publicUser(user), room });
+  res.status(201).json({ token: signToken(user), user: publicUser(user), room: room ? { id: room.id, name: room.name } : null });
 });
 
 /** Admins can read the invite code to pass it on to friends. */

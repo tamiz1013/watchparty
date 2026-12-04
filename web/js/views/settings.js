@@ -1,5 +1,6 @@
 import { api, session } from '../api.js';
 import { h, icon, modal, toast, copyText } from '../ui.js';
+import { openAudioSettings, audioPrefs, canChooseOutput } from '../devices.js';
 
 export async function openSettings({ onSignOut, onProfileChange }) {
   // The address to give friends: the public one when the server has it.
@@ -53,6 +54,15 @@ export async function openSettings({ onSignOut, onProfileChange }) {
       ),
       h('p.hint', { style: { margin: '8px 0 0' } }, isGuest ? 'You joined as a guest. Ask a friend for an invite code to get a full account.' : `Signed in as @${session.user?.username}${session.user?.isAdmin ? ' · admin' : ''}`)
     ),
+    h(
+      'section',
+      h('h4', 'Audio'),
+      h(
+        'div.row',
+        h('p.hint.grow', { style: { margin: 0 } }, audioPrefs.micId || audioPrefs.voiceOutId || audioPrefs.movieOutId ? 'You picked your own microphone or speakers on this device.' : canChooseOutput ? 'Using the system default microphone and speakers.' : 'Using the system default microphone. Sound plays through your device’s output.'),
+        h('button.btn', { type: 'button', onclick: () => (dialog.close(), openAudioSettings()) }, icon('mic'), 'Microphone & speakers')
+      )
+    ),
     isGuest ? null : h(
       'section',
       h('h4', 'Invite friends'),
@@ -61,7 +71,7 @@ export async function openSettings({ onSignOut, onProfileChange }) {
     )
   );
 
-  modal({
+  const dialog = modal({
     title: 'Settings',
     wide: true,
     body,

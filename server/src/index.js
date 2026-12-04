@@ -9,7 +9,7 @@ import { config } from './config.js';
 import { db } from './db.js';
 import { authRouter } from './auth.js';
 import { mediaRouter, uploadRouter, folderRouter, cleanStaleUploads } from './routes/media.js';
-import { attachRealtime, roomsRouter } from './realtime.js';
+import { attachRealtime, roomsRouter, usersRouter } from './realtime.js';
 import { resumePending, watchInbox } from './media/processor.js';
 import { importInboxToShared, sharedEnabled, startSharedSync } from './media/shared.js';
 
@@ -49,6 +49,7 @@ app.get('/api/public/rooms/:id', (req, res) => {
 
 app.use('/api/auth', express.json({ limit: '64kb' }), authRouter);
 app.use('/api/rooms', express.json({ limit: '64kb' }), roomsRouter);
+app.use('/api/users', express.json({ limit: '64kb' }), usersRouter);
 app.use('/api/media', express.json({ limit: '64kb' }), mediaRouter);
 app.use('/api/folders', express.json({ limit: '64kb' }), folderRouter);
 app.use('/api/uploads', uploadRouter);

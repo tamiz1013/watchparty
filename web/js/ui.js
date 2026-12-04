@@ -17,7 +17,7 @@ export function h(tag, props, ...children) {
   for (const [key, value] of Object.entries(props || {})) {
     if (value === undefined || value === null || value === false) continue;
     if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2).toLowerCase(), value);
-    else if (key === 'style' && typeof value === 'object') Object.assign(el.style, value);
+    else if (key === 'style' && typeof value === 'object') for (const [k, v] of Object.entries(value)) k.startsWith('--') ? el.style.setProperty(k, v) : (el.style[k] = v);
     else if (key === 'dataset') Object.assign(el.dataset, value);
     else if (key === 'class') el.className += ` ${value}`;
     else if (key === 'html') el.innerHTML = value; // only used with trusted, static markup (icons)
@@ -90,6 +90,13 @@ const ICONS = {
   folderPlus: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6M9 14h6"/>',
   move: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M10 14h6M13 11l3 3-3 3"/>',
   zap: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  userPlus: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><path d="M20 8v6M23 11h-6"/>',
+  userX: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><path d="M18 8l5 5M23 8l-5 5"/>',
+  speaker: '<rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><path d="M12 6h.01"/>',
+  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/>',
   wifi: '<path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/>',
 };
 
@@ -160,14 +167,31 @@ export function relDay(ms) {
 }
 
 // ------------------------------------------------------------------ toasts
-export function toast(message, type = 'info', ms = 3800) {
+/**
+ * toast('Saved', 'success') — or with buttons:
+ * toast('Ana invited you', 'info', 15000, { actions: [{ label: 'Join', primary: true, onClick }] })
+ */
+export function toast(message, type = 'info', ms = 3800, { actions = [], lead = null } = {}) {
   const root = $('#toasts');
-  const el = h(`div.toast.${type}`, message);
-  root.append(el);
-  setTimeout(() => {
+  let timer = null;
+  const close = () => {
+    clearTimeout(timer);
+    if (!el.isConnected || el.classList.contains('leaving')) return;
     el.classList.add('leaving');
     setTimeout(() => el.remove(), 260);
-  }, ms);
+  };
+  const buttons = actions.map((a) =>
+    h(`button.btn.sm${a.primary ? '.primary' : ''}`, {
+      onclick: () => {
+        close();
+        a.onClick?.();
+      },
+    }, a.label)
+  );
+  const el = h(`div.toast.${type}${actions.length ? '.has-actions' : ''}`, lead, h('span.toast-text', message), buttons.length ? h('div.toast-actions', buttons) : null, actions.length ? h('button.toast-x', { title: 'Dismiss', onclick: close }, icon('x')) : null);
+  root.append(el);
+  timer = setTimeout(close, ms);
+  return { close };
 }
 
 // ------------------------------------------------------------------ modal
@@ -182,7 +206,8 @@ export function modal({ title, description, body, actions = [], wide = false, on
     onClose?.(value);
   };
   const onKey = (e) => {
-    if (e.key === 'Escape') {
+    // Only the topmost dialog closes on Escape.
+    if (e.key === 'Escape' && backdrop === root.lastElementChild) {
       e.stopPropagation();
       close(null);
     }

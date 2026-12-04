@@ -18,6 +18,8 @@ Watch **your own video files, YouTube and YouTube Music** together with friends,
 ## What you get
 
 - **Rooms:** make a room, share the link, and everyone in it sees and hears the same thing.
+  - **Public** (the default): everyone on the server sees it and can join, guests included.
+  - **Private:** only people you invite. Others can **Ask to join** and anyone inside gets a **Let in** button. An invited person sees the room in their list right away (and a **Join** notification) and goes in with one click.
 - **Our Library:** your own movies and shows, streamed from the server.
   - **Point it at a folder you already have** (`SHARED_PATH`, say a downloads folder). Everything in it shows up, sorted into show and season folders, and streams without being copied or converted.
   - **Plays on any device.** Each viewer gets the file as it is, repackaged on the fly, or converted live when the device can't play the original (for example x265 on an older phone). The **quality button** (Original / 1080p / 720p / 480p) helps on slow connections.
@@ -26,8 +28,10 @@ Watch **your own video files, YouTube and YouTube Music** together with friends,
 - **Watch on your own:** pick anything from the library to play without a room. It picks up where you stopped, and the home page shows **Continue watching** and **Recently added**. **Watch together** turns it into a room at the same spot.
 - **Add to Home Screen** on a phone for an app-like icon.
 - **YouTube / YouTube Music:** paste a link and it plays for everyone through YouTube's own player.
-- **Guests:** **Invite → Copy guest link** lets anyone join a room with just a name, no account.
+- **Guests:** anyone can choose **Join as guest** and type just a name, no account or link needed. Guests can watch the library on their own and join every public room. A guest link (**Invite → Copy guest link**) takes them straight to a room.
+- **People:** the **People** button lists everyone on the server, guests included, with who is online and which room they are in. Invite anyone to a room from there. Admins can **remove** any account or guest, which signs them out at once. Guests who have not been back for 30 days are tidied away.
 - **Voice, chat, reactions.** Voice needs an `https://` address (or `localhost`). Wear headphones so the movie doesn't echo.
+- **Microphone & speakers:** the ⚙ in the Voice panel (or **Settings → Audio**) picks the microphone, where friends' voices play and where the movie plays, with a level meter and test sound. Switching the microphone works mid-call. Safari and iPhones always use the system output.
 - **Sync:** whoever plays, pauses or seeks controls it for everyone, and the People tab shows who is in sync, behind or loading.
 - **Keyboard (library videos):** `Space` play/pause, `←/→` ±5s, `J/L` ±10s, `N/P` next/previous episode, `M` mute, `C` subtitles, `F` fullscreen, `Enter` chat.
 

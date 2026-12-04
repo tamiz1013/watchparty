@@ -1,5 +1,6 @@
 import { api, getSocket, request, session, mediaUrl } from '../api.js';
-import { h, icon, clear, avatar, toast, prompt, popupMenu, confirmDialog, brand, formatTime } from '../ui.js';
+import { h, icon, clear, avatar, toast, prompt, modal, popupMenu, confirmDialog, brand, formatTime } from '../ui.js';
+import { openPeople } from '../people.js';
 import { loadLibrary, allProgress, sortMedia, episodeLabel } from '../episodes.js';
 import { openLibrary } from '../library.js';
 
@@ -10,59 +11,137 @@ export function renderLobby(root, { onEnterRoom, onWatch, onSettings }) {
 
   const isGuest = !!session.user?.isGuest;
 
-  async function createRoom() {
-    const name = await prompt({ title: 'New room', description: 'Rooms keep their chat and what was playing.', label: 'Room name', placeholder: 'Friday movie night', confirm: 'Create room' });
-    if (!name) return;
+  function createRoom() {
+    let isPrivate = false;
+    const nameInput = h('input.input', { placeholder: 'Friday movie night', maxlength: 48 });
+    const errorEl = h('div.error-text');
+    const option = (priv, ic, title, text) =>
+      h('button.privacy-opt', { type: 'button', onclick: () => pick(priv) }, h('span.pick-ic', icon(ic)), h('span', h('b', title), h('small', text)), h('span.radio'));
+    const optPublic = option(false, 'globe', 'Public', 'Everyone on this server can see it and join, guests included.');
+    const optPrivate = option(true, 'lock', 'Private', 'Only people you invite. Others can ask to join and you let them in.');
+    const pick = (priv) => {
+      isPrivate = priv;
+      optPublic.classList.toggle('on', !priv);
+      optPrivate.classList.toggle('on', priv);
+    };
+    pick(false);
+    modal({
+      title: 'New room',
+      description: 'Rooms keep their chat and what was playing.',
+      body: h('div.stack', { style: { gap: '14px' } }, h('div.field', h('label', 'Room name'), nameInput), h('div.field', h('label', 'Who can join'), h('div.privacy-choice', optPublic, optPrivate)), errorEl),
+      actions: [
+        { label: 'Cancel' },
+        {
+          label: 'Create room',
+          kind: 'primary',
+          submit: true,
+          onClick: async (close) => {
+            const name = nameInput.value.trim();
+            if (!name) return (errorEl.textContent = 'Give the room a name');
+            try {
+              const { item } = await api('/api/rooms', { method: 'POST', body: { name, isPrivate } });
+              close();
+              onEnterRoom(item.id);
+            } catch (err) {
+              errorEl.textContent = err.message;
+            }
+          },
+        },
+      ],
+    });
+  }
+
+  function people(room) {
+    openPeople({ room, onOpenRoom: onEnterRoom });
+  }
+
+  async function updateRoom(r, body, done) {
     try {
-      const { item } = await api('/api/rooms', { method: 'POST', body: { name } });
-      onEnterRoom(item.id);
+      await api(`/api/rooms/${encodeURIComponent(r.id)}`, { method: 'PATCH', body });
+      if (done) toast(done, 'success');
     } catch (err) {
       toast(err.message, 'error');
     }
   }
 
+  function roomMenu(r) {
+    const items = [];
+    if (r.canInvite) items.push({ label: 'Invite people…', icon: 'userPlus', onClick: () => people(r) });
+    if (r.canManage) {
+      items.push({
+        label: r.isPrivate ? 'Make public' : 'Make private',
+        icon: r.isPrivate ? 'globe' : 'lock',
+        onClick: () => updateRoom(r, { isPrivate: !r.isPrivate }, r.isPrivate ? `“${r.name}” is public now` : `“${r.name}” is private now: only invited people can join`),
+      });
+      items.push({
+        label: 'Rename',
+        icon: 'edit',
+        onClick: async () => {
+          const name = await prompt({ title: 'Rename room', label: 'Room name', value: r.name, confirm: 'Rename' });
+          if (name && name !== r.name) updateRoom(r, { name });
+        },
+      });
+      items.push('-', {
+        label: 'Delete room',
+        icon: 'trash',
+        danger: true,
+        onClick: async () => {
+          if (!(await confirmDialog({ title: `Delete “${r.name}”?`, description: 'Its chat history is deleted too.', confirm: 'Delete', danger: true }))) return;
+          api(`/api/rooms/${r.id}`, { method: 'DELETE' }).catch((err) => toast(err.message, 'error'));
+        },
+      });
+    } else if (r.invited && r.isPrivate) {
+      items.push({
+        label: 'Remove from my rooms',
+        icon: 'x',
+        onClick: () => api(`/api/rooms/${encodeURIComponent(r.id)}/invites/${encodeURIComponent(session.user.id)}`, { method: 'DELETE' }).catch((err) => toast(err.message, 'error')),
+      });
+    }
+    return items;
+  }
+
   function render() {
     const cards = rooms.map((r) => {
-      const canDelete = session.user?.isAdmin || r.createdBy === session.user?.id;
+      const items = roomMenu(r);
       return h(
-        'div.room-card',
+        `div.room-card${r.invited ? '.invited' : ''}`,
         { onclick: () => onEnterRoom(r.id) },
-        canDelete
+        items.length
           ? h(
               'button.btn.icon.sm.ghost.menu-btn',
               {
                 title: 'Room options',
                 onclick: (e) => {
                   e.stopPropagation();
-                  popupMenu(e.currentTarget, [
-                    {
-                      label: 'Delete room',
-                      icon: 'trash',
-                      danger: true,
-                      onClick: async () => {
-                        if (!(await confirmDialog({ title: `Delete “${r.name}”?`, description: 'Its chat history is deleted too.', confirm: 'Delete', danger: true }))) return;
-                        api(`/api/rooms/${r.id}`, { method: 'DELETE' }).catch((err) => toast(err.message, 'error'));
-                      },
-                    },
-                  ]);
+                  popupMenu(e.currentTarget, items);
                 },
               },
               icon('more')
             )
           : null,
+        h(
+          'div.room-tags',
+          r.isPrivate ? h('span.tag', { title: 'Only invited people can join' }, icon('lock'), 'Private') : h('span.tag.public', icon('globe'), 'Public'),
+          r.invited ? h('span.tag.accent', 'Invited') : null
+        ),
         h('h3', r.name),
         h('div.now', r.nowPlaying ? [icon('play'), r.nowPlaying] : h('span.dim', 'Nothing playing yet')),
         h(
           'div.foot',
-          r.online ? h('span.live-badge', h('span.dot.ok'), `${r.online} watching`) : h('span.dim', { style: { fontSize: '12px' } }, 'Empty'),
+          r.online ? h('span.live-badge', h('span.dot.ok'), `${r.online} watching`) : h('span.dim', { style: { fontSize: '12px' } }, r.creatorName ? `By ${r.creatorName}` : 'Empty'),
           h('div.avatar-stack', (r.people || []).map((p) => avatar(p, 'xs')))
         )
       );
     });
-    clear(grid, cards, isGuest ? null : h('div.room-card.new', { onclick: createRoom }, icon('plus'), h('b', 'New room')));
+    clear(
+      grid,
+      cards,
+      isGuest ? (cards.length ? null : h('div.room-card.empty-rooms', h('b', 'No open rooms right now'), h('span.dim', 'Watch something from the library, or wait for a friend to start a room. It shows up here by itself.'))) : h('div.room-card.new', { onclick: createRoom }, icon('plus'), h('b', 'New room'))
+    );
   }
 
   const continueShelf = h('div.shelf-wrap');
+  const peopleBtnCount = h('span.badge.green.hidden');
   const recentShelf = h('div.shelf-wrap');
   const view = h(
     'div.shell',
@@ -71,6 +150,7 @@ export function renderLobby(root, { onEnterRoom, onWatch, onSettings }) {
       brand(),
       h('div.spacer'),
       connEl,
+      h('button.btn.sm', { title: 'Everyone on this server', onclick: () => people(null) }, icon('users'), h('span', 'People'), peopleBtnCount),
       h('button.btn.sm', { onclick: () => browse() }, icon('library'), h('span', 'Our Library')),
       h('button.btn.icon.sm.ghost', { title: 'Settings', onclick: onSettings }, icon('settings')),
       avatar(session.user)
@@ -79,7 +159,7 @@ export function renderLobby(root, { onEnterRoom, onWatch, onSettings }) {
       'div.lobby',
       h(
         'div.lobby-head',
-        h('div', h('h1', `Hey ${session.user?.displayName || ''} 👋`), h('div.muted', isGuest ? 'You’re a guest in this room. Jump back in any time.' : 'Pick a room to join your friends, or start a new one.')),
+        h('div', h('h1', `Hey ${session.user?.displayName || ''} 👋`), h('div.muted', isGuest ? 'You’re a guest: watch anything from the library on your own, or join a room below.' : 'Pick a room to join your friends, or start a new one.')),
         h('div.row.head-actions', { style: { gap: '10px' } }, h('button.btn.lg', { onclick: () => browse() }, icon('library'), 'Browse library'), isGuest ? null : h('button.btn.primary.lg', { onclick: createRoom }, icon('plus'), 'New room'))
       ),
       continueShelf,
@@ -174,6 +254,22 @@ export function renderLobby(root, { onEnterRoom, onWatch, onSettings }) {
     request('rooms:list').then(onList).catch(() => {});
   };
   socket.on('rooms:list', onList);
+  // How many people are online, on the People button.
+  const countOnline = () =>
+    api('/api/users')
+      .then(({ items }) => {
+        const n = items.filter((u) => u.online && !u.isYou).length;
+        peopleBtnCount.textContent = String(n);
+        peopleBtnCount.classList.toggle('hidden', !n);
+      })
+      .catch(() => {});
+  let countTimer = null;
+  const onUsers = () => {
+    clearTimeout(countTimer);
+    countTimer = setTimeout(countOnline, 400);
+  };
+  socket.on('users:changed', onUsers);
+  countOnline();
   socket.on('connect', onConnect);
   socket.on('disconnect', setConn);
   if (socket.connected) onConnect();
@@ -181,6 +277,8 @@ export function renderLobby(root, { onEnterRoom, onWatch, onSettings }) {
 
   return () => {
     socket.off('rooms:list', onList);
+    socket.off('users:changed', onUsers);
+    clearTimeout(countTimer);
     socket.off('connect', onConnect);
     socket.off('disconnect', setConn);
   };

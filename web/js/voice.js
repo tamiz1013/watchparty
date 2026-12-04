@@ -1,4 +1,5 @@
 import { getSocket, request } from './api.js';
+import { openMic, applyOutput, audioEvents } from './devices.js';
 
 /**
  * Group voice chat: a WebRTC mesh (everyone connects to everyone), which is
@@ -23,6 +24,46 @@ export class Voice extends EventTarget {
       'voice:peer-left': ({ peerId }) => this.closePeer(peerId),
     };
     for (const [ev, fn] of Object.entries(this.handlers)) socket.on(ev, fn);
+
+    // Settings → Audio: switch the microphone live, move voices to the new output.
+    this.onPrefs = (e) => {
+      if (e.detail.some((k) => k === 'micId' || k === 'processing')) this.switchMic();
+      if (e.detail.includes('voiceOutId')) for (const p of this.peers.values()) applyOutput(p.audio, 'voice');
+    };
+    audioEvents.addEventListener('change', this.onPrefs);
+  }
+
+  /** Swap in the chosen microphone without dropping the call. */
+  async switchMic() {
+    if (!this.active || this.switching) return;
+    this.switching = true;
+    try {
+      const next = await openMic();
+      const track = next.getAudioTracks()[0];
+      if (!this.active) return next.getTracks().forEach((t) => t.stop());
+      for (const p of this.peers.values()) {
+        const sender = p.pc.getSenders().find((s) => s.track?.kind === 'audio') || p.pc.getSenders()[0];
+        if (sender) await sender.replaceTrack(track).catch(() => {});
+      }
+      const old = this.stream;
+      this.stream = next;
+      this.watchTrack();
+      this.applyMute();
+      this.stopLevelMeter();
+      this.startLevelMeter();
+      old?.getTracks().forEach((t) => t.stop());
+      this.emitChange();
+    } catch (err) {
+      console.warn('[voice] could not switch microphone', err);
+    } finally {
+      this.switching = false;
+    }
+  }
+
+  /** An unplugged microphone ends its track: fall back to another one. */
+  watchTrack() {
+    const track = this.stream?.getAudioTracks()[0];
+    if (track) track.onended = () => this.active && this.switchMic();
   }
 
   emitChange() {
@@ -31,10 +72,8 @@ export class Voice extends EventTarget {
 
   async join() {
     if (this.active) return;
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-      video: false,
-    });
+    this.stream = await openMic();
+    this.watchTrack();
     this.applyMute();
     this.startLevelMeter();
     const { peers, iceServers } = await request('voice:join');
@@ -105,6 +144,7 @@ export class Voice extends EventTarget {
       }
       peer.audio.srcObject = streams[0];
       peer.audio.muted = this.deafened;
+      applyOutput(peer.audio, 'voice');
       peer.audio.play().catch(() => {});
     };
     pc.onconnectionstatechange = () => {
@@ -198,6 +238,7 @@ export class Voice extends EventTarget {
 
   destroy() {
     this.leave();
+    audioEvents.removeEventListener('change', this.onPrefs);
     const socket = getSocket();
     for (const [ev, fn] of Object.entries(this.handlers)) socket?.off(ev, fn);
   }

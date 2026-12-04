@@ -45,7 +45,7 @@ function liveRoom(id) {
   } catch {
     /* ignore corrupt state */
   }
-  room = { id: row.id, name: row.name, createdBy: row.created_by, state, members: new Map(), voice: new Set() };
+  room = { id: row.id, name: row.name, createdBy: row.created_by, isPrivate: !!row.is_private, state, members: new Map(), voice: new Set() };
   rooms.set(id, room);
   return room;
 }
@@ -76,24 +76,104 @@ export function onlineCounts() {
   return counts;
 }
 
-function roomSummary(row) {
+// ---------------------------------------------------------------- access
+/*
+ * Public rooms are open to everyone signed in, guests included. Private rooms
+ * are open to their creator, admins and the people invited to them.
+ */
+const viewer = (u) => ({ id: u.id, isAdmin: !!(u.isAdmin ?? u.is_admin), isGuest: !!(u.isGuest ?? u.is_guest) });
+const getRoomRow = db.prepare('SELECT r.*, u.display_name AS creator_name FROM rooms r LEFT JOIN users u ON u.id = r.created_by WHERE r.id = ?');
+const allRoomRows = db.prepare('SELECT r.*, u.display_name AS creator_name FROM rooms r LEFT JOIN users u ON u.id = r.created_by ORDER BY r.created_at ASC');
+const invitesOf = db.prepare('SELECT room_id FROM room_invites WHERE user_id = ?');
+const isInvitedStmt = db.prepare('SELECT 1 FROM room_invites WHERE room_id = ? AND user_id = ?');
+const addInvite = db.prepare('INSERT OR IGNORE INTO room_invites (room_id, user_id, invited_by, created_at) VALUES (?, ?, ?, ?)');
+
+function canAccess(user, row, invited) {
+  if (!row) return false;
+  const u = viewer(user);
+  if (!row.is_private || u.isAdmin || row.created_by === u.id) return true;
+  return invited ? invited.has(row.id) : !!isInvitedStmt.get(row.id, u.id);
+}
+/** Creator or admin: rename, change privacy, remove invitations, delete. */
+function canManage(user, row) {
+  const u = viewer(user);
+  return !!row && !u.isGuest && (u.isAdmin || row.created_by === u.id);
+}
+/** Any full member who can get in may invite others. */
+function canInvite(user, row) {
+  return !viewer(user).isGuest && canAccess(user, row);
+}
+
+function roomSummary(row, user, invited) {
   const live = rooms.get(row.id);
   const people = live ? [...new Map([...live.members.values()].map((m) => [m.user.id, m.user])).values()] : [];
-  return {
+  const out = {
     id: row.id,
     name: row.name,
     createdBy: row.created_by,
+    creatorName: row.creator_name || null,
     createdAt: row.created_at,
+    isPrivate: !!row.is_private,
     online: people.length,
     people: people.slice(0, 6).map((u) => ({ id: u.id, displayName: u.displayName, color: u.color })),
     nowPlaying: live?.state.source?.title || null,
   };
+  if (user) {
+    const u = viewer(user);
+    out.invited = row.created_by !== u.id && (invited ? invited.has(row.id) : !!isInvitedStmt.get(row.id, u.id));
+    out.canManage = canManage(user, row);
+    out.canInvite = canInvite(user, row);
+  }
+  return out;
 }
 
+function visibleRooms(user) {
+  const invited = new Set(invitesOf.all(user.id).map((r) => r.room_id));
+  return allRoomRows
+    .all()
+    .filter((row) => canAccess(user, row, invited))
+    .map((row) => roomSummary(row, user, invited));
+}
+
+// Room lists differ per person (private rooms), so each socket gets its own.
+// Bursts of changes are folded into one update.
+let roomsTimer = null;
 function broadcastRooms() {
-  const list = db.prepare('SELECT * FROM rooms ORDER BY created_at ASC').all().map(roomSummary);
-  // Guests only ever see their own room, so the full list goes to members.
-  io.to('members').emit('rooms:list', list);
+  if (roomsTimer || !io) return;
+  roomsTimer = setTimeout(() => {
+    roomsTimer = null;
+    const perUser = new Map();
+    for (const socket of io.sockets.sockets.values()) {
+      const u = socket.data.user;
+      if (!perUser.has(u.id)) perUser.set(u.id, visibleRooms(u));
+      socket.emit('rooms:list', perUser.get(u.id));
+    }
+  }, 50);
+}
+
+// ---------------------------------------------------------------- presence
+const sockets = new Map(); // userId -> Set<socket>
+const touchUser = db.prepare('UPDATE users SET last_seen = ? WHERE id = ?');
+let usersTimer = null;
+function usersChanged() {
+  if (usersTimer || !io) return;
+  usersTimer = setTimeout(() => {
+    usersTimer = null;
+    io.emit('users:changed');
+  }, 300);
+}
+function socketsOf(userId) {
+  return [...(sockets.get(userId) || [])];
+}
+/** Take everyone out of a room who can no longer get in. */
+function enforceAccess(roomId, reason) {
+  const row = getRoomRow.get(roomId);
+  for (const socket of io.sockets.sockets.values()) {
+    if (socket.data.roomId !== roomId) continue;
+    if (row && canAccess(socket.data.user, row)) continue;
+    socket.data.leaveRoom?.();
+    socket.emit('room:access-lost', { id: roomId, reason });
+  }
 }
 
 function systemMessage(room, body) {
@@ -136,38 +216,163 @@ function sanitizeSource(src) {
 export const roomsRouter = express.Router();
 roomsRouter.use(requireAuth);
 
-function visibleRooms(user) {
-  if (user.is_guest || user.isGuest) {
-    const row = db.prepare('SELECT * FROM rooms WHERE id = ?').get(user.guest_room || user.guestRoom || '');
-    return row ? [roomSummary(row)] : [];
-  }
-  return db.prepare('SELECT * FROM rooms ORDER BY created_at ASC').all().map(roomSummary);
-}
-
 roomsRouter.get('/', (req, res) => {
   res.json({ items: visibleRooms(req.user) });
+});
+
+/** A room's name and privacy, even when you can't get in (for "ask to join"). */
+roomsRouter.get('/:id', (req, res) => {
+  const row = getRoomRow.get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'That room does not exist (it may have been deleted)' });
+  if (!canAccess(req.user, row)) return res.json({ item: { id: row.id, name: row.name, isPrivate: true, canAccess: false, creatorName: row.creator_name || null } });
+  res.json({ item: { ...roomSummary(row, req.user), canAccess: true } });
 });
 
 roomsRouter.post('/', requireMember, (req, res) => {
   const name = String(req.body?.name || '').trim().slice(0, 48);
   if (!name) return res.status(400).json({ error: 'Give the room a name' });
-  const row = { id: newId(6), name, created_by: req.user.id, created_at: Date.now() };
-  db.prepare('INSERT INTO rooms (id, name, created_by, created_at) VALUES (@id, @name, @created_by, @created_at)').run(row);
+  const row = { id: newId(6), name, created_by: req.user.id, created_at: Date.now(), is_private: req.body?.isPrivate === true ? 1 : 0 };
+  db.prepare('INSERT INTO rooms (id, name, created_by, created_at, is_private) VALUES (@id, @name, @created_by, @created_at, @is_private)').run(row);
   broadcastRooms();
-  res.status(201).json({ item: roomSummary(row) });
+  res.status(201).json({ item: roomSummary(getRoomRow.get(row.id), req.user) });
+});
+
+roomsRouter.patch('/:id', requireMember, (req, res) => {
+  const row = getRoomRow.get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  if (!canManage(req.user, row)) return res.status(403).json({ error: 'Only the room creator or an admin can change this room' });
+  const live = rooms.get(row.id);
+  if (req.body?.name !== undefined) {
+    const name = String(req.body.name).trim().slice(0, 48);
+    if (!name) return res.status(400).json({ error: 'Give the room a name' });
+    db.prepare('UPDATE rooms SET name = ? WHERE id = ?').run(name, row.id);
+    if (live) live.name = name;
+  }
+  if (typeof req.body?.isPrivate === 'boolean') {
+    const priv = req.body.isPrivate;
+    db.prepare('UPDATE rooms SET is_private = ? WHERE id = ?').run(priv ? 1 : 0, row.id);
+    if (live) {
+      live.isPrivate = priv;
+      // Whoever is watching when the room goes private keeps their seat.
+      if (priv) for (const m of live.members.values()) addInvite.run(row.id, m.user.id, req.user.id, Date.now());
+      if (row.is_private !== (priv ? 1 : 0)) systemMessage(live, `${req.user.display_name} made the room ${priv ? 'private (invite only)' : 'public'}`);
+    }
+  }
+  const fresh = getRoomRow.get(row.id);
+  io.to(`room:${row.id}`).emit('room:updated', { id: row.id, name: fresh.name, isPrivate: !!fresh.is_private });
+  broadcastRooms();
+  res.json({ item: roomSummary(fresh, req.user) });
 });
 
 roomsRouter.delete('/:id', requireMember, (req, res) => {
-  const row = db.prepare('SELECT * FROM rooms WHERE id = ?').get(req.params.id);
+  const row = getRoomRow.get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
-  if (!req.user.is_admin && row.created_by !== req.user.id) return res.status(403).json({ error: 'Only the creator or an admin can delete a room' });
+  if (!canManage(req.user, row)) return res.status(403).json({ error: 'Only the creator or an admin can delete a room' });
   db.prepare('DELETE FROM rooms WHERE id = ?').run(row.id);
   io.to(`room:${row.id}`).emit('room:deleted', { id: row.id });
-  io.in(`room:${row.id}`).socketsLeave(`room:${row.id}`);
+  for (const socket of io.sockets.sockets.values()) if (socket.data.roomId === row.id) socket.data.leaveRoom?.({ silent: true });
   rooms.delete(row.id);
   broadcastRooms();
   res.status(204).end();
 });
+
+// ---- invitations
+roomsRouter.get('/:id/invites', (req, res) => {
+  const row = getRoomRow.get(req.params.id);
+  if (!row || !canAccess(req.user, row)) return res.status(404).json({ error: 'Not found' });
+  const items = db
+    .prepare(
+      `SELECT u.*, i.created_at AS invited_at FROM room_invites i JOIN users u ON u.id = i.user_id
+       WHERE i.room_id = ? ORDER BY i.created_at ASC`
+    )
+    .all(row.id)
+    .map((u) => ({ ...publicUser(u), invitedAt: u.invited_at }));
+  res.json({ items });
+});
+
+roomsRouter.post('/:id/invites', requireMember, (req, res) => {
+  const row = getRoomRow.get(req.params.id);
+  if (!row || !canAccess(req.user, row)) return res.status(404).json({ error: 'Not found' });
+  if (!canInvite(req.user, row)) return res.status(403).json({ error: 'You cannot invite people to this room' });
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(String(req.body?.userId || ''));
+  if (!target) return res.status(404).json({ error: 'That person no longer exists' });
+  if (target.id === req.user.id) return res.status(400).json({ error: 'You are already in' });
+  addInvite.run(row.id, target.id, req.user.id, Date.now());
+  const summary = (u) => roomSummary(row, u);
+  for (const socket of socketsOf(target.id)) {
+    socket.emit('room:invited', { room: summary(socket.data.user), by: { id: req.user.id, displayName: req.user.display_name, color: req.user.color } });
+  }
+  broadcastRooms();
+  res.status(201).json({ ok: true, online: socketsOf(target.id).length > 0 });
+});
+
+roomsRouter.delete('/:id/invites/:userId', (req, res) => {
+  const row = getRoomRow.get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  const self = req.params.userId === req.user.id;
+  if (!self && !canManage(req.user, row)) return res.status(403).json({ error: 'Only the room creator or an admin can take back an invitation' });
+  db.prepare('DELETE FROM room_invites WHERE room_id = ? AND user_id = ?').run(row.id, req.params.userId);
+  if (row.is_private) enforceAccess(row.id, self ? 'You left this private room' : 'Your invitation to this room was taken back');
+  broadcastRooms();
+  res.status(204).end();
+});
+
+// ---------------------------------------------------------------- people
+export const usersRouter = express.Router();
+usersRouter.use(requireAuth);
+
+/** Everyone with an account here, guests included, and who is online where. */
+usersRouter.get('/', (req, res) => {
+  const me = req.user;
+  const invited = new Set(invitesOf.all(me.id).map((r) => r.room_id));
+  const roomRows = new Map(allRoomRows.all().map((r) => [r.id, r]));
+  const where = new Map(); // userId -> room the viewer may see
+  for (const socket of io.sockets.sockets.values()) {
+    const row = socket.data.roomId && roomRows.get(socket.data.roomId);
+    if (row && canAccess(me, row, invited) && !where.has(socket.data.user.id)) where.set(socket.data.user.id, { id: row.id, name: row.name });
+  }
+  const items = db
+    .prepare('SELECT * FROM users ORDER BY is_guest ASC, display_name COLLATE NOCASE ASC')
+    .all()
+    .map((u) => ({
+      id: u.id,
+      displayName: u.display_name,
+      username: u.is_guest ? null : u.username,
+      color: u.color,
+      isAdmin: !!u.is_admin,
+      isGuest: !!u.is_guest,
+      online: sockets.has(u.id),
+      room: where.get(u.id) || null,
+      lastSeen: sockets.has(u.id) ? Date.now() : u.last_seen || null,
+      createdAt: u.created_at,
+      isYou: u.id === me.id,
+    }));
+  res.json({ items });
+});
+
+/** Admins can remove anyone else: the account goes and they are signed out at once. */
+usersRouter.delete('/:id', requireMember, (req, res) => {
+  if (!req.user.is_admin) return res.status(403).json({ error: 'Only an admin can remove people' });
+  if (req.params.id === req.user.id) return res.status(400).json({ error: 'You cannot remove yourself' });
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+  if (!target) return res.status(404).json({ error: 'Not found' });
+  db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
+  for (const socket of socketsOf(target.id)) {
+    socket.emit('session:removed', { by: req.user.display_name });
+    socket.disconnect(true);
+  }
+  usersChanged();
+  broadcastRooms();
+  res.status(204).end();
+});
+
+/** Guests who have not been back for 30 days are tidied away. */
+function pruneGuests() {
+  const cutoff = Date.now() - 30 * 86400e3;
+  const stale = db.prepare('SELECT id FROM users WHERE is_guest = 1 AND COALESCE(last_seen, created_at) < ?').all(cutoff);
+  const del = db.prepare('DELETE FROM users WHERE id = ?');
+  for (const { id } of stale) if (!sockets.has(id)) del.run(id);
+}
 
 /** Short-lived TURN credentials (coturn "use-auth-secret" REST scheme). */
 export function iceServers(userId) {
@@ -198,15 +403,21 @@ export function attachRealtime(server) {
   io.on('connection', (socket) => {
     const user = socket.data.user;
     let room = null;
-    if (!user.isGuest) socket.join('members');
+    if (!sockets.has(user.id)) sockets.set(user.id, new Set());
+    sockets.get(user.id).add(socket);
+    touchUser.run(Date.now(), user.id);
+    usersChanged();
 
-    const leaveRoom = () => {
+    const leaveRoom = ({ silent = false } = {}) => {
       if (!room) return;
       const r = room;
       room = null;
+      socket.data.roomId = null;
       socket.leave(`room:${r.id}`);
       r.members.delete(socket.id);
       if (r.voice.delete(socket.id)) io.to(`room:${r.id}`).emit('voice:peer-left', { peerId: socket.id });
+      usersChanged();
+      if (silent) return;
       const stillHere = [...r.members.values()].some((m) => m.user.id === user.id);
       if (!stillHere) systemMessage(r, `${user.displayName} left`);
       if (r.members.size === 0 && !r.state.paused) {
@@ -226,13 +437,18 @@ export function attachRealtime(server) {
       if (typeof ack === 'function') ack(visibleRooms(user));
     });
 
+    socket.data.leaveRoom = leaveRoom;
+
     socket.on('room:join', ({ roomId } = {}, ack) => {
-      const target = liveRoom(String(roomId || ''));
-      if (!target) return ack?.({ error: 'Room not found' });
-      if (user.isGuest && target.id !== user.guestRoom) return ack?.({ error: 'Guests can only join the room they were invited to' });
+      const row = getRoomRow.get(String(roomId || ''));
+      if (!row) return ack?.({ error: 'That room does not exist (it may have been deleted)', code: 'not_found' });
+      if (!canAccess(user, row)) return ack?.({ error: 'This room is private. Ask to join, or ask someone inside to invite you.', code: 'private', room: { id: row.id, name: row.name } });
+      const target = liveRoom(row.id);
       if (room?.id !== target.id) leaveRoom();
       room = target;
+      socket.data.roomId = room.id;
       socket.join(`room:${room.id}`);
+      usersChanged();
       const alreadyHere = [...room.members.values()].some((m) => m.user.id === user.id);
       room.members.set(socket.id, { user, voice: { muted: false, speaking: false }, status: null });
       if (!alreadyHere) systemMessage(room, `${user.displayName} joined`);
@@ -250,11 +466,11 @@ export function attachRealtime(server) {
           kind: m.kind,
           body: m.body,
           createdAt: m.created_at,
-          user: m.user_id ? { id: m.user_id, displayName: m.display_name, color: m.color } : null,
+          user: m.user_id ? { id: m.user_id, displayName: m.display_name, color: m.color } : m.kind === 'text' ? { id: null, displayName: 'Removed user', color: '#6b7280' } : null,
         }));
 
       ack?.({
-        room: { id: room.id, name: room.name, createdBy: room.createdBy },
+        room: { id: room.id, name: room.name, createdBy: room.createdBy, isPrivate: !!row.is_private, canManage: canManage(user, row), canInvite: canInvite(user, row) },
         state: { ...room.state, serverTime: Date.now() },
         members: memberList(room),
         messages,
@@ -268,6 +484,20 @@ export function attachRealtime(server) {
     socket.on('room:leave', (ack) => {
       leaveRoom();
       ack?.({ ok: true });
+    });
+
+    // Someone outside a private room asks to come in; the people inside who
+    // can invite see a "let in" prompt.
+    const knocks = new Map(); // roomId -> last knock time
+    socket.on('room:knock', ({ roomId } = {}, ack) => {
+      const row = getRoomRow.get(String(roomId || ''));
+      if (!row) return ack?.({ error: 'That room does not exist' });
+      if (canAccess(user, row)) return ack?.({ ok: true, allowed: true });
+      if (Date.now() - (knocks.get(row.id) || 0) < 20000) return ack?.({ ok: true, waiting: true });
+      knocks.set(row.id, Date.now());
+      const hosts = [...io.sockets.sockets.values()].filter((s) => s.data.roomId === row.id && canInvite(s.data.user, row));
+      for (const s of hosts) s.emit('room:knock', { roomId: row.id, roomName: row.name, user: { id: user.id, displayName: user.displayName, color: user.color, isGuest: user.isGuest } });
+      ack?.({ ok: true, delivered: hosts.length });
     });
 
     // ---- chat
@@ -377,10 +607,19 @@ export function attachRealtime(server) {
       io.to(to).emit('rtc:signal', { from: socket.id, data });
     });
 
-    socket.on('disconnect', leaveRoom);
+    socket.on('disconnect', () => {
+      leaveRoom();
+      const mine = sockets.get(user.id);
+      mine?.delete(socket);
+      if (mine && !mine.size) sockets.delete(user.id);
+      touchUser.run(Date.now(), user.id);
+      usersChanged();
+    });
   });
 
   setInterval(() => {
     for (const room of rooms.values()) if (!room.state.paused) persist(room);
   }, 15000).unref();
+  pruneGuests();
+  setInterval(pruneGuests, 6 * 3600e3).unref();
 }

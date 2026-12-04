@@ -1,5 +1,5 @@
 import { api, connectSocket, disconnectSocket, session } from './api.js';
-import { toast } from './ui.js';
+import { toast, avatar } from './ui.js';
 import { renderAuth } from './views/auth.js';
 import { renderLobby } from './views/lobby.js';
 import { renderRoom } from './views/room.js';
@@ -13,7 +13,9 @@ let teardown = null;
 let pendingRoom = null;
 let pendingWatch = null;
 
+let showSeq = 0;
 async function show(render) {
+  const seq = ++showSeq;
   const prev = teardown;
   teardown = null;
   try {
@@ -22,7 +24,17 @@ async function show(render) {
     console.error(err);
   }
   document.querySelectorAll('.drawer, .drawer-backdrop, .menu').forEach((el) => el.remove());
-  teardown = (await render()) || null;
+  const next = (await render()) || null;
+  // Another page was opened while this one was still loading: drop this one.
+  if (seq !== showSeq) {
+    try {
+      next?.();
+    } catch (err) {
+      console.error(err);
+    }
+    return;
+  }
+  teardown = next;
 }
 
 function settings() {
@@ -111,13 +123,7 @@ async function start() {
     if (err.status === 401) return showAuth(pendingRoom ? { guestRoom: pendingRoom } : undefined);
     toast(`${err.message} Showing your last session — it will reconnect automatically.`, 'error', 6000);
   }
-  // A guest belongs to one room: a link to another room means joining it as a new guest.
-  if (session.user?.isGuest && pendingRoom && pendingRoom !== session.user.guestRoom) {
-    const guestRoom = pendingRoom;
-    signOutQuiet();
-    return showAuth({ guestRoom });
-  }
-  connectSocket();
+  wireSocket(connectSocket());
   if (pendingRoom) {
     const id = pendingRoom;
     pendingRoom = null;
@@ -128,13 +134,48 @@ async function start() {
     pendingWatch = null;
     return showWatch(id, { replace: true });
   }
-  if (session.user?.isGuest && session.user.guestRoom) return showRoom(session.user.guestRoom, { replace: true });
   showLobby({ replace: true });
 }
 
-function signOutQuiet() {
-  session.signOut();
-  disconnectSocket();
+/** Notifications that can arrive wherever you are on the site. */
+const wired = new WeakSet();
+function wireSocket(socket) {
+  if (wired.has(socket)) return;
+  wired.add(socket);
+  const inRoom = (id) => location.pathname === `/room/${id}`;
+
+  socket.on('room:invited', ({ room, by }) => {
+    if (inRoom(room.id)) return; // the room page lets them in by itself
+    toast(`${by.displayName} invited you to “${room.name}”`, 'info', 20000, {
+      lead: avatar(by, 'xs'),
+      actions: [
+        { label: 'Join', primary: true, onClick: () => showRoom(room.id) },
+        { label: 'Later' },
+      ],
+    });
+  });
+
+  socket.on('room:knock', ({ roomId, roomName, user }) => {
+    toast(`${user.displayName}${user.isGuest ? ' (guest)' : ''} wants to join “${roomName}”`, 'info', 30000, {
+      lead: avatar(user, 'xs'),
+      actions: [
+        {
+          label: 'Let in',
+          primary: true,
+          onClick: () =>
+            api(`/api/rooms/${encodeURIComponent(roomId)}/invites`, { method: 'POST', body: { userId: user.id } })
+              .then(() => toast(`${user.displayName} can come in now`, 'success'))
+              .catch((err) => toast(err.message, 'error')),
+        },
+        { label: 'Ignore' },
+      ],
+    });
+  });
+
+  socket.on('session:removed', () => {
+    toast('An admin removed you from this server', 'error', 8000);
+    signOut();
+  });
 }
 
 window.addEventListener('session-expired', () => {

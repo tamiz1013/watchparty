@@ -2,6 +2,7 @@ import { h, icon, formatTime, popupMenu, toast, PLAY_MARK } from '../ui.js';
 import { api, mediaUrl } from '../api.js';
 import { MseStream, streamMime } from './mse.js';
 import { episodeLabel, saveProgress, progressOf } from '../episodes.js';
+import { applyOutput, audioEvents } from '../devices.js';
 
 const VOLUME_KEY = 'watchparty.volume';
 const QUALITY_KEY = 'watchparty.quality';
@@ -86,6 +87,10 @@ export class LocalPlayer {
     const saved = JSON.parse(localStorage.getItem(VOLUME_KEY) || '{"v":1,"m":false}');
     this.video.volume = saved.v;
     this.video.muted = saved.m;
+    // Settings → Audio → Movie sound
+    applyOutput(this.video, 'movie');
+    this.onAudioPrefs = (e) => e.detail.includes('movieOutId') && applyOutput(this.video, 'movie');
+    audioEvents.addEventListener('change', this.onAudioPrefs);
 
     this.loading = h('div.loading.hidden', h('div.spinner'));
     this.bigPlay = h('div.big-play');
@@ -586,6 +591,7 @@ export class LocalPlayer {
   setVolumeScale() {}
 
   destroy() {
+    audioEvents.removeEventListener('change', this.onAudioPrefs);
     this.saveProgress();
     this.cancelUpNext();
     this.loadSeq = (this.loadSeq || 0) + 1;

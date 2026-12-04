@@ -11,14 +11,14 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
   const password = h('input.input', { type: 'password', placeholder: '••••••••', autocomplete: 'current-password' });
   const invite = h('input.input', { placeholder: 'Ask the person who runs the server', value: prefill.inviteCode || '', spellcheck: false });
   const guestName = h('input.input', { placeholder: 'Your name', maxlength: 32, autocomplete: 'nickname', value: localStorage.getItem('watchparty.guestName') || '' });
-  const roomInput = h('input.input', { placeholder: 'Paste the room link or code', spellcheck: false, value: prefill.guestRoom || '' });
+  const roomInput = h('input.input', { placeholder: 'Leave empty to look around first', spellcheck: false, value: prefill.guestRoom || '' });
   const guestRoomCard = h('div.guest-room.hidden');
   const errorEl = h('div.error-text');
   const submit = h('button.btn.primary.lg', { type: 'submit' });
 
   const regOnly = [h('div.field', h('label', 'Display name'), displayName), h('div.field', h('label', 'Invite code'), invite)];
   const accountOnly = [h('div.field', h('label', 'Username'), username), h('div.field', h('label', 'Password'), password)];
-  const roomField = h('div.field', h('label', 'Room'), roomInput, h('span.hint', 'The link a friend sent you, like …/join/abc123'));
+  const roomField = h('div.field', h('label', 'Room link ', h('span.dim', '(optional)')), roomInput, h('span.hint', 'Got a link from a friend? Paste it to go straight to their room.'));
   const guestOnly = [guestRoomCard, h('div.field', h('label', 'Your name'), guestName), roomField];
   const segSignin = h('button', { type: 'button', onclick: () => setMode('signin') }, 'Sign in');
   const segRegister = h('button', { type: 'button', onclick: () => setMode('register') }, 'Create account');
@@ -39,16 +39,16 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
     guestRoomCard.classList.toggle('hidden', m !== 'guest' || !roomInfo);
     roomField.classList.toggle('hidden', m !== 'guest' || !!roomInfo);
     password.autocomplete = m === 'register' ? 'new-password' : 'current-password';
-    submit.textContent = m === 'register' ? 'Create account' : m === 'guest' ? 'Join the room' : 'Sign in';
+    submit.textContent = m === 'register' ? 'Create account' : m === 'guest' ? (roomInfo ? 'Join the room' : 'Continue as guest') : 'Sign in';
     heading.textContent = m === 'guest' && roomInfo ? 'You’re invited!' : 'Welcome to WatchParty';
-    subheading.textContent = m === 'guest' ? 'No account needed — just tell your friends who you are.' : 'Sign in to your group’s server.';
+    subheading.textContent = m === 'guest' ? 'No account needed: pick a name, then watch on your own or join any open room.' : 'Sign in to your group’s server.';
     errorEl.textContent = '';
   }
 
   /** "abc123" or "https://x/join/abc123" -> "abc123" */
   function parseRoom(text) {
     const t = String(text || '').trim();
-    const m = t.match(/\/join\/([\w-]+)/) || t.match(/[?&]room=([\w-]+)/);
+    const m = t.match(/\/(?:join|room)\/([\w-]+)/) || t.match(/[?&]room=([\w-]+)/);
     if (m) return m[1];
     return /^[\w-]{4,}$/.test(t) ? t : '';
   }
@@ -77,15 +77,15 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
           if (mode === 'guest') {
             const roomId = roomInfo?.id || parseRoom(roomInput.value);
             if (!guestName.value.trim()) throw new Error('Tell us your name');
-            if (!roomId) throw new Error('Paste the room link your friend sent you');
+            if (roomInput.value.trim() && !roomId) throw new Error('That does not look like a room link. Leave it empty to look around first.');
             session.token = '';
-            const res = await api('/api/auth/guest', { method: 'POST', body: { displayName: guestName.value.trim(), roomId }, server });
+            const res = await api('/api/auth/guest', { method: 'POST', body: { displayName: guestName.value.trim(), roomId: roomId || undefined }, server });
             localStorage.setItem('watchparty.guestName', guestName.value.trim());
             session.server = server;
             session.token = res.token;
             session.user = res.user;
             session.save();
-            return onSignedIn(res.room.id);
+            return onSignedIn(res.room?.id);
           }
           const path = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
           const body = mode === 'register' ? { username: username.value.trim(), password: password.value, displayName: displayName.value.trim(), inviteCode: invite.value.trim() } : { username: username.value.trim(), password: password.value };
