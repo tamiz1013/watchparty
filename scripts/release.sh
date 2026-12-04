@@ -56,6 +56,20 @@ First launch: right-click the app → **Open**. If macOS says it is damaged, run
 EOF
 )"
 
+# latest.json: what installed apps read to find updates (served from
+# releases/latest/download/, which is not rate-limited like the API).
+VERSION="$VERSION" REPO="$REPO" NOTES="${NOTES:-Improvements and fixes.}" node -e '
+  const fs = require("fs"), crypto = require("crypto");
+  const { VERSION, REPO, NOTES } = process.env;
+  const names = ["WatchParty-mac-arm64.dmg", "WatchParty-mac-x64.dmg", "WatchParty-mac-arm64.zip", "WatchParty-mac-x64.zip"];
+  const files = {};
+  for (const n of names) {
+    const buf = fs.readFileSync("desktop/dist/" + n);
+    files[n] = { url: `https://github.com/${REPO}/releases/download/v${VERSION}/${n}`, sha256: crypto.createHash("sha256").update(buf).digest("hex"), size: buf.length };
+  }
+  fs.writeFileSync("desktop/dist/latest.json", JSON.stringify({ version: VERSION, notes: NOTES, releaseUrl: `https://github.com/${REPO}/releases/tag/v${VERSION}`, publishedAt: new Date().toISOString(), files }, null, 2));
+'
+
 git add desktop/package.json desktop/package-lock.json
 git diff --cached --quiet || git commit -m "Release v$VERSION"
 git tag "v$VERSION"
@@ -65,7 +79,7 @@ git push origin "v$VERSION"
 gh release create "v$VERSION" \
   "desktop/dist/WatchParty-mac-arm64.dmg" "desktop/dist/WatchParty-mac-x64.dmg" \
   "desktop/dist/WatchParty-mac-arm64.zip" "desktop/dist/WatchParty-mac-x64.zip" \
-  "desktop/dist/SHA256SUMS.txt" \
+  "desktop/dist/SHA256SUMS.txt" "desktop/dist/latest.json" \
   --repo "$REPO" --title "WatchParty $VERSION" --notes "$BODY" --latest
 
 echo

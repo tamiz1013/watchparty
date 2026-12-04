@@ -70,30 +70,57 @@ async function getJson(url) {
   return res.json();
 }
 
-async function check({ silent = false } = {}) {
-  if (!REPO) return state;
-  if (['downloading', 'installing'].includes(state.status)) return state;
-  if (!silent) set({ status: 'checking', error: null });
+/**
+ * Latest release info. Primary source: latest.json attached to every release,
+ * served from github.com/.../releases/latest/download/ (not rate-limited).
+ * Fallback: the GitHub API (60 requests/hour per IP).
+ */
+async function fetchLatest() {
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const zipName = `WatchParty-mac-${arch}.zip`;
   try {
+    const res = await fetch(`https://github.com/${REPO}/releases/latest/download/latest.json`, { headers: { 'User-Agent': 'WatchParty-Updater' }, cache: 'no-store' });
+    if (!res.ok) throw new Error(`manifest ${res.status}`);
+    const m = await res.json();
+    const file = (name) => m.files?.[name];
+    return {
+      version: String(m.version).replace(/^v/, ''),
+      notes: m.notes || '',
+      page: m.releaseUrl,
+      zip: process.platform === 'darwin' ? file(zipName)?.url : null,
+      zipSha256: file(zipName)?.sha256 || null,
+      dmg: file(`WatchParty-mac-${arch}.dmg`)?.url,
+      exe: file('WatchParty-windows-setup.exe')?.url,
+      sums: null,
+      zipName,
+    };
+  } catch {
     const rel = await getJson(`https://api.github.com/repos/${REPO}/releases/latest`);
-    const version = String(rel.tag_name || '').replace(/^v/, '');
-    const assets = rel.assets || [];
-    const find = (name) => assets.find((a) => a.name === name)?.browser_download_url;
-    const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
-    release = {
-      version,
+    const find = (name) => (rel.assets || []).find((a) => a.name === name)?.browser_download_url;
+    return {
+      version: String(rel.tag_name || '').replace(/^v/, ''),
+      notes: String(rel.body || ''),
       page: rel.html_url,
-      zip: process.platform === 'darwin' ? find(`WatchParty-mac-${arch}.zip`) : null,
+      zip: process.platform === 'darwin' ? find(zipName) : null,
+      zipSha256: null,
       dmg: find(`WatchParty-mac-${arch}.dmg`),
       exe: find('WatchParty-windows-setup.exe'),
       sums: find('SHA256SUMS.txt'),
-      zipName: `WatchParty-mac-${arch}.zip`,
+      zipName,
     };
+  }
+}
+
+async function check({ silent = false } = {}) {
+  if (!REPO) return state;
+  if (['downloading', 'installing', 'restarting'].includes(state.status)) return state;
+  if (!silent) set({ status: 'checking', error: null });
+  try {
+    release = await fetchLatest();
+    const { version } = release;
     if (version && newer(version, currentVersion())) {
       const canInstall = !!release.zip && installableInPlace();
-      if (state.status !== 'ready') {
-        set({ status: 'available', latest: version, notes: String(rel.body || '').slice(0, 4000), releaseUrl: rel.html_url, canInstall, error: null });
-      }
+      set({ status: 'available', latest: version, notes: String(release.notes).slice(0, 4000), releaseUrl: release.page, canInstall, error: null });
     } else {
       set({ status: 'up-to-date', latest: version || null, error: null });
     }
@@ -145,7 +172,9 @@ async function install() {
     const zipFile = path.join(work, release.zipName);
     const digest = await download(release.zip, zipFile);
 
-    if (release.sums) {
+    if (release.zipSha256) {
+      if (release.zipSha256.toLowerCase() !== digest) throw new Error('Downloaded file failed the checksum test');
+    } else if (release.sums) {
       const sums = await (await fetch(release.sums, { headers: { 'User-Agent': 'WatchParty-Updater' } })).text();
       const line = sums.split('\n').find((l) => l.trim().endsWith(release.zipName));
       if (!line || line.trim().split(/\s+/)[0].toLowerCase() !== digest) throw new Error('Downloaded file failed the checksum test');
