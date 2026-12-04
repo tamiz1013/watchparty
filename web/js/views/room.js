@@ -211,7 +211,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     const card = (cls, logo, title, sub, onClick) => h('div.source-card', { onclick: onClick }, h(`div.logo.${cls}`, logo), h('b', title), h('span', sub));
     return h(
       'div.source-grid',
-      card('library', icon('library'), 'Our Library', 'Videos the group uploaded', () => openLibrary({ onPlay: playMedia })),
+      card('library', icon('library'), 'Our Library', 'Movies and shows on the server', () => openLibrary({ onPlay: playMedia })),
       card('youtube', icon('play'), 'YouTube', 'Videos & live', () => openSite('youtube')),
       card('ytmusic', icon('music'), 'YouTube Music', 'Listen together', () => openSite('ytmusic')),
       card('link', icon('link'), 'Paste a link', 'A YouTube video', () => openLink())
@@ -418,7 +418,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
         return h(
           'div.person',
           av,
-          h('div', { style: { minWidth: '0' } }, h('div.name', m.displayName, m.id === me.id ? h('span.dim', ' (you)') : null, m.isAdmin ? h('span.tag.accent', { style: { marginLeft: '6px' } }, 'admin') : null, m.isGuest ? h('span.tag', { style: { marginLeft: '6px' } }, 'guest') : null), statusText(m)),
+          h('div', { style: { minWidth: '0' } }, h('div.name', m.displayName, m.id === me.id ? h('span.dim', ' (you)') : null, m.isAdmin ? h('span.tag.accent', { style: { marginLeft: '6px' } }, 'admin') : null, m.isModerator ? h('span.tag.mod', { style: { marginLeft: '6px' } }, 'mod') : null, m.isGuest ? h('span.tag', { style: { marginLeft: '6px' } }, 'guest') : null), statusText(m)),
           h('div.icons', m.inVoice ? icon(m.voice?.muted ? 'micOff' : 'mic') : null)
         );
       })

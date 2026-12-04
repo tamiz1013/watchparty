@@ -3,11 +3,16 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { config } from './config.js';
-import { db, newId, pickColor, publicUser } from './db.js';
+import { db, isStaff, newId, pickColor, publicUser } from './db.js';
 
 const getUser = db.prepare('SELECT * FROM users WHERE id = ?');
 const getUserByName = db.prepare('SELECT * FROM users WHERE username = ?');
-const countUsers = db.prepare('SELECT COUNT(*) AS n FROM users');
+const countAccounts = db.prepare('SELECT COUNT(*) AS n FROM users WHERE is_guest = 0');
+
+/** A brand-new server: the first account becomes admin, so it needs the setup code. */
+export function needsSetup() {
+  return countAccounts.get().n === 0;
+}
 
 export function signToken(user) {
   return jwt.sign({ sub: user.id }, config.jwtSecret, { expiresIn: user.is_guest ? config.guestTokenTtl : config.tokenTtl });
@@ -41,7 +46,13 @@ export function requireAuth(req, res, next) {
 
 /** Full members only: guests can watch, chat and talk, but not manage. */
 export function requireMember(req, res, next) {
-  if (req.user?.is_guest) return res.status(403).json({ error: 'Guests cannot do this. Ask for an invite code to create a full account.' });
+  if (req.user?.is_guest) return res.status(403).json({ error: 'Guests cannot do this. Sign out and choose Create account to get a full account.' });
+  next();
+}
+
+/** Admins and moderators only: uploading, renaming, moving and deleting videos. */
+export function requireStaff(req, res, next) {
+  if (!isStaff(req.user)) return res.status(403).json({ error: 'Only moderators and admins can change the library' });
   next();
 }
 
@@ -56,21 +67,28 @@ const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,24}$/;
 
 export const authRouter = express.Router();
 
+// Anyone can make an account. Only the very first one (which becomes the
+// admin) needs the setup code, so nobody else can claim a fresh server.
+const registerHits = new Map(); // ip -> [timestamps]
 authRouter.post('/register', async (req, res) => {
-  const { username, password, displayName, inviteCode } = req.body || {};
+  const { username, password, displayName, setupCode, inviteCode } = req.body || {};
+  const ip = req.ip || 'unknown';
+  const recent = (registerHits.get(ip) || []).filter((t) => Date.now() - t < 3600e3);
+  if (recent.length >= 10) return res.status(429).json({ error: 'Too many new accounts from this network. Try again later.' });
   if (!USERNAME_RE.test(username || '')) {
     return res.status(400).json({ error: 'Username must be 3–24 letters, numbers, dot, dash or underscore' });
   }
   if (typeof password !== 'string' || password.length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters' });
   }
-  if (!safeEqual(inviteCode || '', config.inviteCode)) {
-    return res.status(403).json({ error: 'Invite code is not valid' });
+  const isFirst = needsSetup();
+  if (isFirst && !safeEqual(String(setupCode || inviteCode || '').trim(), config.inviteCode)) {
+    return res.status(403).json({ error: 'This server is new: the first account (the admin) needs the setup code printed when the server started' });
   }
   if (getUserByName.get(username)) {
     return res.status(409).json({ error: 'That username is taken' });
   }
-  const isFirst = countUsers.get().n === 0;
+  registerHits.set(ip, [...recent, Date.now()]);
   const user = {
     id: newId(),
     username,
@@ -154,8 +172,3 @@ authRouter.post('/guest', (req, res) => {
   res.status(201).json({ token: signToken(user), user: publicUser(user), room: room ? { id: room.id, name: room.name } : null });
 });
 
-/** Admins can read the invite code to pass it on to friends. */
-authRouter.get('/invite', requireAuth, requireMember, (req, res) => {
-  if (!req.user.is_admin) return res.status(403).json({ error: 'Only the admin can see the invite code' });
-  res.json({ inviteCode: config.inviteCode });
-});

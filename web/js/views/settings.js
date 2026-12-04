@@ -8,20 +8,6 @@ export async function openSettings({ onSignOut, onProfileChange }) {
   const address = info.publicUrl || session.server;
   const nameInput = h('input.input', { value: session.user?.displayName || '', maxlength: 32 });
 
-  let inviteBox = null;
-  if (session.user?.isAdmin) {
-    inviteBox = h('div.code-box', h('span', 'Loading…'));
-    api('/api/auth/invite')
-      .then(({ inviteCode }) => {
-        const message = inviteMessage(inviteCode, address);
-        inviteBox.replaceChildren(
-          h('span', inviteCode),
-          h('button.btn.sm', { type: 'button', onclick: () => copyText(inviteCode, 'Invite code copied') }, icon('copy'), 'Code'),
-          h('button.btn.sm.primary', { type: 'button', onclick: () => copyText(message, 'Invite message copied — paste it to your friends') }, icon('share'), 'Invite message')
-        );
-      })
-      .catch(() => inviteBox.replaceChildren(h('span', 'Could not load the invite code')));
-  }
 
   const isGuest = !!session.user?.isGuest;
   const body = h(
@@ -52,7 +38,7 @@ export async function openSettings({ onSignOut, onProfileChange }) {
           'Save'
         )
       ),
-      h('p.hint', { style: { margin: '8px 0 0' } }, isGuest ? 'You joined as a guest. Ask a friend for an invite code to get a full account.' : `Signed in as @${session.user?.username}${session.user?.isAdmin ? ' · admin' : ''}`)
+      h('p.hint', { style: { margin: '8px 0 0' } }, isGuest ? 'You joined as a guest. To start rooms and invite people, sign out and choose Create account.' : `Signed in as @${session.user?.username}${session.user?.isAdmin ? ' · admin' : session.user?.isModerator ? ' · moderator' : ''}`)
     ),
     h(
       'section',
@@ -66,8 +52,13 @@ export async function openSettings({ onSignOut, onProfileChange }) {
     isGuest ? null : h(
       'section',
       h('h4', 'Invite friends'),
-      h('div.code-box', h('span', address), h('button.btn.sm', { type: 'button', onclick: () => copyText(address, 'Address copied') }, icon('copy'), 'Copy')),
-      inviteBox ? h('div', { style: { marginTop: '8px' } }, inviteBox) : h('p.hint', 'Ask the admin for the invite code to give to new friends.')
+      h(
+        'div.code-box',
+        h('span', address),
+        h('button.btn.sm', { type: 'button', onclick: () => copyText(address, 'Address copied') }, icon('copy'), 'Copy'),
+        h('button.btn.sm.primary', { type: 'button', onclick: () => copyText(inviteMessage(address), 'Invite message copied — paste it to your friends') }, icon('share'), 'Invite message')
+      ),
+      h('p.hint', 'Anyone with the address can join: as a guest with just a name, or with a free account.')
     )
   );
 
@@ -89,13 +80,13 @@ export async function openSettings({ onSignOut, onProfileChange }) {
   });
 }
 
-export function inviteMessage(inviteCode, address = session.server) {
+export function inviteMessage(address = session.server) {
   return [
     '🎬 Join our WatchParty!',
     '',
     `Open ${address} in your browser (phone or computer, nothing to install).`,
     '',
-    `Choose "Create account" and use the invite code: ${inviteCode}`,
+    'Choose "Create account", or "Join as guest" with just your name.',
     '',
     'Then join a room: we watch together in sync, with chat and voice.',
   ].join('\n');

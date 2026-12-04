@@ -104,6 +104,28 @@ function canInvite(user, row) {
   return !viewer(user).isGuest && canAccess(user, row);
 }
 
+function savedSource(row) {
+  try {
+    return row.playback ? JSON.parse(row.playback).source || null : null;
+  } catch {
+    return null;
+  }
+}
+function coverOf(src) {
+  if (!src) return { lastPlayed: null, coverMediaId: null, sourceKind: null };
+  let coverUrl = null;
+  if (src.kind !== 'library' && src.url) {
+    try {
+      const u = new URL(src.url);
+      const id = u.hostname.endsWith('youtu.be') ? u.pathname.slice(1) : u.searchParams.get('v') || (u.pathname.match(/\/(?:shorts|embed|live)\/([\w-]{6,})/) || [])[1];
+      if (id && /^[\w-]{6,20}$/.test(id)) coverUrl = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+    } catch {
+      /* no cover */
+    }
+  }
+  return { lastPlayed: src.title || null, coverMediaId: src.kind === 'library' ? src.mediaId || null : null, coverUrl, sourceKind: src.kind || null };
+}
+
 function roomSummary(row, user, invited) {
   const live = rooms.get(row.id);
   const people = live ? [...new Map([...live.members.values()].map((m) => [m.user.id, m.user])).values()] : [];
@@ -117,6 +139,8 @@ function roomSummary(row, user, invited) {
     online: people.length,
     people: people.slice(0, 6).map((u) => ({ id: u.id, displayName: u.displayName, color: u.color })),
     nowPlaying: live?.state.source?.title || null,
+    // What it shows on its card: what is (or was last) playing.
+    ...coverOf(live?.state.source || savedSource(row)),
   };
   if (user) {
     const u = viewer(user);
@@ -340,6 +364,7 @@ usersRouter.get('/', (req, res) => {
       username: u.is_guest ? null : u.username,
       color: u.color,
       isAdmin: !!u.is_admin,
+      isModerator: !u.is_admin && !u.is_guest && !!u.is_moderator,
       isGuest: !!u.is_guest,
       online: sockets.has(u.id),
       room: where.get(u.id) || null,
@@ -348,6 +373,28 @@ usersRouter.get('/', (req, res) => {
       isYou: u.id === me.id,
     }));
   res.json({ items });
+});
+
+/**
+ * Admins appoint moderators (and take the role back). Moderators look after
+ * the library: upload, rename, move and delete videos and folders.
+ */
+usersRouter.patch('/:id', requireMember, (req, res) => {
+  if (!req.user.is_admin) return res.status(403).json({ error: 'Only an admin can change roles' });
+  const role = req.body?.role;
+  if (!['moderator', 'member'].includes(role)) return res.status(400).json({ error: 'Role must be moderator or member' });
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+  if (!target) return res.status(404).json({ error: 'Not found' });
+  if (target.is_guest) return res.status(400).json({ error: 'Guests cannot be moderators. They need a full account first.' });
+  if (target.is_admin) return res.status(400).json({ error: 'Admins can already manage the library' });
+  db.prepare('UPDATE users SET is_moderator = ? WHERE id = ?').run(role === 'moderator' ? 1 : 0, target.id);
+  const user = publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(target.id));
+  for (const socket of socketsOf(target.id)) {
+    socket.data.user = user;
+    socket.emit('session:updated', { user, by: req.user.display_name });
+  }
+  usersChanged();
+  res.json({ user });
 });
 
 /** Admins can remove anyone else: the account goes and they are signed out at once. */

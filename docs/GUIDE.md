@@ -6,10 +6,10 @@ Run once, from the `Watch-party` folder:
 
 ```bash
 npm run setup
-npm run server      # http://localhost:4000, prints the invite code
+npm run server      # http://localhost:4000, prints the setup code
 ```
 
-Open `http://localhost:4000` → **Create account** → paste the invite code (also in `server/data/.invite-code`). The first account becomes admin. To test sync, open a second browser (or a private window), make a second account, and join the same room:
+Open `http://localhost:4000` → **Create account** → paste the setup code (also in `server/data/.invite-code`). Only this first account needs it, and it becomes the admin. To test sync, open a second browser (or a private window), make a second account (no code needed), and join the same room:
 - **Watch → Our Library → Upload**: drop in any video, then **Watch together**.
 - Press play, pause or seek in one window and watch the other follow.
 - **Watch → YouTube**: paste a video link and the other window follows.
@@ -38,7 +38,7 @@ Then run:
 npm run deploy
 ```
 
-This copies the code, creates secrets the first time, builds and starts the container, and prints the **invite code**. Run the same command again after any code change; your data and secrets are kept.
+This copies the code, creates secrets the first time, builds and starts the container, and prints the **setup code** (only for the first account). Run the same command again after any code change; your data and secrets are kept.
 
 ### Step B: give it a public address
 
@@ -113,7 +113,7 @@ cd ~/<DIR>/deploy
 docker compose -f docker-compose.home.yml logs -f        # live logs
 docker compose -f docker-compose.home.yml restart        # restart
 docker compose -f docker-compose.home.yml down           # stop (data is kept)
-grep INVITE_CODE .env                                    # invite code
+grep INVITE_CODE .env                                    # setup code (first account only)
 ```
 
 - **Big movies:** copy them into `~/<DIR>/deploy/data/inbox/` and they're imported automatically (an instant move, no upload). Sub-folders become library folders: `inbox/Anime/Naruto/ep1.mkv` lands in **Anime › Naruto**.
@@ -123,7 +123,7 @@ grep INVITE_CODE .env                                    # invite code
 
 ## 3 · Movie night with friends
 
-**Once per friend:** send them the address and the invite code (**Settings → Invite friends → Invite message** copies a ready-to-paste message). They open it on a phone or computer, choose **Create account**, and use the code. Or skip accounts: send a **guest link** from a room.
+**Once per friend:** send them the address (**Settings → Invite friends → Invite message** copies a ready-to-paste message). They open it on a phone or computer and choose **Create account** (free, no code) or **Join as guest**. Or send a **guest link** from a room.
 
 **Every movie night**
 1. Everyone opens the address and joins the same **room** (or opens the room link you send).

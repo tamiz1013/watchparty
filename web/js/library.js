@@ -17,7 +17,8 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
   let folders = [];
   let folderId = null; // the folder being looked at (null = top level)
   let query = '';
-  const isMember = !session.user?.isGuest;
+  // Only moderators and admins add, rename, move or delete videos.
+  const canManage = !!session.user?.canManageLibrary;
   const folderById = (id) => folders.find((f) => f.id === id);
   const childFolders = (id) => folders.filter((f) => (f.parentId || null) === id).sort((a, b) => compareNames(a.name, b.name));
   const pathTo = (id) => {
@@ -52,7 +53,7 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
       }
     },
   }, icon('reload'));
-  if (isMember) api('/api/info').then((info) => rescanBtn.classList.toggle('hidden', !info.sharedFolder)).catch(() => {});
+  if (canManage) api('/api/info').then((info) => rescanBtn.classList.toggle('hidden', !info.sharedFolder)).catch(() => {});
   const crumbs = h('div.crumbs');
   const bodyEl = h('div.drawer-body');
   const dropzone = h('div.dropzone.hidden', 'Drop videos to upload to the group');
@@ -73,12 +74,12 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
     h(
       'div.drawer-head',
       h('div.logo.library', { style: { width: '36px', height: '36px', borderRadius: '10px', display: 'grid', placeItems: 'center' } }, icon('library')),
-      h('div.stack', { style: { gap: '0' } }, h('h2', 'Our Library ', countEl), h('div.hint', isMember ? 'Anyone can upload — everyone can watch. MKV, AVI, MOV are converted automatically.' : 'Everything your friends have shared. Pick something to watch together.')),
+      h('div.stack', { style: { gap: '0' } }, h('h2', 'Our Library ', countEl), h('div.hint', canManage ? `You look after the library${session.user?.isAdmin ? '' : ' as a moderator'}: upload, move and delete. MKV, AVI and MOV play on any device.` : 'Pick something to watch. Moderators add new videos.')),
       h('div.grow'),
       search,
       rescanBtn,
-      isMember ? h('button.btn', { onclick: () => newFolder() }, icon('folderPlus'), 'New folder') : null,
-      isMember ? h('button.btn.primary', { onclick: () => fileInput.click() }, icon('upload'), 'Upload') : null,
+      canManage ? h('button.btn', { onclick: () => newFolder() }, icon('folderPlus'), 'New folder') : null,
+      canManage ? h('button.btn.primary', { onclick: () => fileInput.click() }, icon('upload'), 'Upload') : null,
       h('button.btn.icon.ghost', { title: 'Close (Esc)', onclick: () => close() }, icon('x')),
       fileInput
     ),
@@ -93,7 +94,7 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
   let dragDepth = 0;
   drawer.addEventListener('dragenter', (e) => {
     e.preventDefault();
-    if (!isMember) return;
+    if (!canManage) return;
     dragDepth++;
     dropzone.classList.remove('hidden');
   });
@@ -103,7 +104,7 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
   drawer.addEventListener('dragover', (e) => e.preventDefault());
   drawer.addEventListener('drop', (e) => {
     e.preventDefault();
-    if (!isMember) return;
+    if (!canManage) return;
     dragDepth = 0;
     dropzone.classList.add('hidden');
     addFiles(e.dataTransfer.files);
@@ -135,11 +136,9 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
         h('div.processing', h('div.spinner', { style: { width: '28px', height: '28px' } }), h('span', m.shared ? 'Reading the file…' : m.status === 'queued' ? 'Waiting to convert…' : `Converting for streaming… ${pct}%`), h('div.progress', { style: { width: '140px' } }, h('div', { style: { width: `${pct}%` } })))
       );
     }
-    const canEdit = isMember && (session.user?.isAdmin || m.uploader?.id === session.user?.id);
     const menu = [];
-    if (canEdit) menu.push({ label: 'Rename', icon: 'edit', onClick: () => rename(m) });
-    if (isMember) menu.push({ label: 'Move to folder…', icon: 'move', onClick: () => moveMedia(m) });
-    if (canEdit) menu.push({ label: 'Add subtitles (.srt / .vtt)', icon: 'subtitles', onClick: () => addSubtitles(m) }, '-', { label: m.shared ? 'Remove from library' : 'Delete from library', icon: 'trash', danger: true, onClick: () => remove(m) });
+    if (canManage) menu.push({ label: 'Rename', icon: 'edit', onClick: () => rename(m) }, { label: 'Move to folder…', icon: 'move', onClick: () => moveMedia(m) });
+    if (canManage) menu.push({ label: 'Add subtitles (.srt / .vtt)', icon: 'subtitles', onClick: () => addSubtitles(m) }, '-', { label: m.shared ? 'Remove from library' : 'Delete from library', icon: 'trash', danger: true, onClick: () => remove(m) });
     const meta = [m.height ? `${m.height}p` : null, m.size ? formatBytes(m.size) : null].filter(Boolean).join(' · ');
     return h(
       'div.media-card',
@@ -167,7 +166,7 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
       'div.folder-card',
       {
         onclick: () => openFolder(f.id),
-        ondragover: (e) => isMember && e.dataTransfer.types.includes('text/x-media') && (e.preventDefault(), e.currentTarget.classList.add('drop')),
+        ondragover: (e) => canManage && e.dataTransfer.types.includes('text/x-media') && (e.preventDefault(), e.currentTarget.classList.add('drop')),
         ondragleave: (e) => e.currentTarget.classList.remove('drop'),
         ondrop: (e) => {
           const id = e.dataTransfer.getData('text/x-media');
@@ -180,7 +179,7 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
       },
       first ? h('div.folder-icon.cover', { style: { backgroundImage: `url("${mediaUrl(first.id, 'thumb')}")` } }, icon('folder')) : h('div.folder-icon', icon('folder')),
       h('div.info', h('div.t', { title: f.name }, f.name), h('div.s', [n ? `${n} video${n > 1 ? 's' : ''}` : 'Empty', subs ? ` · ${subs} folder${subs > 1 ? 's' : ''}` : ''].join(''))),
-      isMember
+      canManage
         ? h(
             'button.btn.sm.icon.ghost',
             {
@@ -209,7 +208,7 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
     clear(crumbs, parts);
     crumbs.querySelectorAll('button.crumb').forEach((el, i) => {
       const target = i === 0 ? null : trail[i - 1].id;
-      el.ondragover = (e) => isMember && e.dataTransfer.types.includes('text/x-media') && e.preventDefault();
+      el.ondragover = (e) => canManage && e.dataTransfer.types.includes('text/x-media') && e.preventDefault();
       el.ondrop = (e) => {
         const id = e.dataTransfer.getData('text/x-media');
         if (id) (e.preventDefault(), setFolder(id, target));
@@ -237,15 +236,15 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
           { style: { gridColumn: '1 / -1' } },
           h('div.big', '🎞️'),
           h('h3', 'The library is empty'),
-          h('p', 'Upload a movie or an episode and everyone in the group can watch it together.'),
-          h('button.btn.primary.lg', { onclick: () => fileInput.click() }, icon('upload'), 'Upload a video')
+          h('p', canManage ? 'Upload a movie or an episode and everyone can watch it together.' : 'A moderator or the admin adds videos here. Check back soon.'),
+          canManage ? h('button.btn.primary.lg', { onclick: () => fileInput.click() }, icon('upload'), 'Upload a video') : null
         )
       );
       return;
     }
     const cards = [...subFolders.map(folderCard), ...shown.map((m) => {
       const el = card(m);
-      if (isMember) {
+      if (canManage) {
         el.draggable = true;
         el.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/x-media', m.id));
       }
@@ -257,7 +256,7 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
       h(
         'div.empty',
         { style: { gridColumn: '1 / -1' } },
-        query ? 'Nothing matches your search.' : [h('div.big', '📁'), h('h3', 'This folder is empty'), isMember ? h('p', 'Upload videos here, or drag videos onto a folder to move them.') : null, isMember ? h('button.btn.primary', { onclick: () => fileInput.click() }, icon('upload'), 'Upload here') : null]
+        query ? 'Nothing matches your search.' : [h('div.big', '📁'), h('h3', 'This folder is empty'), canManage ? h('p', 'Upload videos here, or drag videos onto a folder to move them.') : null, canManage ? h('button.btn.primary', { onclick: () => fileInput.click() }, icon('upload'), 'Upload here') : null]
       )
     );
   }
@@ -459,8 +458,15 @@ export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
     if (e.key === 'Escape' && !document.querySelector('.modal-backdrop')) close();
   };
   document.addEventListener('keydown', onKey);
+  // Made (or no longer) a moderator while the library is open: rebuild it.
+  const onRole = () => {
+    close();
+    openLibrary({ onPlay, playLabel });
+  };
+  window.addEventListener('role-changed', onRole);
 
   function close() {
+    window.removeEventListener('role-changed', onRole);
     socket?.off('media:updated', onUpdated);
     socket?.off('media:deleted', onDeleted);
     socket?.off('folders:updated', loadFolders);

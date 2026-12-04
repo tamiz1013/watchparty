@@ -92,7 +92,7 @@ PU=$(grep ^PUBLIC_URL= .env | cut -d= -f2 || true)
 [[ -n "$PU" ]] && echo "  Public address  : $PU   (anyone, no Tailscale needed)"
 echo "  Tailnet address : http://${TS_IP:-<tailscale-ip>}:4000"
 echo "  Same Wi-Fi      : ${LAN:-<none found>}   (browser or app; uploads go at LAN speed)"
-echo "  Invite code     : $(grep ^INVITE_CODE= .env | cut -d= -f2)"
+echo "  Setup code      : $(grep ^INVITE_CODE= .env | cut -d= -f2)  (only for the first account, the admin)"
 SP=$(grep ^SHARED_PATH= .env | cut -d= -f2)
 if [[ -n "$SP" ]]; then
   echo "  Library folder  : $SP  (anything in it is in the library; uploads land there)"

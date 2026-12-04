@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { config } from '../config.js';
 import { db, newId } from '../db.js';
-import { requireAuth, requireMember } from '../auth.js';
+import { requireAuth, requireStaff } from '../auth.js';
 import { createMedia, isVideoFile, mediaEvents, srtToVtt, titleFromFilename } from '../media/processor.js';
 import { playbackInfo, safeJson, saveUploadToShared, scanShared, seekPoint, serveDirect, serveLive, sharedEnabled, sharedSubtitles } from '../media/shared.js';
 
@@ -50,10 +50,6 @@ export function getMediaById(id) {
   return serializeMedia(getMedia.get(id));
 }
 
-function canModify(user, row) {
-  return user.is_admin || row.uploader_id === user.id;
-}
-
 function mediaPath(row, file) {
   const dir = path.resolve(config.libraryDir, row.dir);
   const full = path.resolve(dir, file);
@@ -74,18 +70,16 @@ mediaRouter.get('/:id', (req, res) => {
   res.json({ item: serializeMedia(row) });
 });
 
-mediaRouter.patch('/:id', requireMember, (req, res) => {
+mediaRouter.patch('/:id', requireStaff, (req, res) => {
   const row = getMedia.get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
   const body = req.body || {};
   if (body.title !== undefined) {
-    if (!canModify(req.user, row)) return res.status(403).json({ error: 'Only the uploader or an admin can rename this' });
     const title = String(body.title || '').trim().slice(0, 120);
     if (!title) return res.status(400).json({ error: 'Title cannot be empty' });
     db.prepare('UPDATE media SET title = ? WHERE id = ?').run(title, row.id);
   }
   if (body.folderId !== undefined) {
-    // Any member may organise the shared library.
     const folderId = body.folderId || null;
     if (folderId && !getFolder.get(folderId)) return res.status(400).json({ error: 'That folder no longer exists' });
     db.prepare('UPDATE media SET folder_id = ? WHERE id = ?').run(folderId, row.id);
@@ -94,10 +88,9 @@ mediaRouter.patch('/:id', requireMember, (req, res) => {
   res.json({ item: getMediaById(row.id) });
 });
 
-mediaRouter.delete('/:id', requireMember, (req, res) => {
+mediaRouter.delete('/:id', requireStaff, (req, res) => {
   const row = getMedia.get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
-  if (!canModify(req.user, row)) return res.status(403).json({ error: 'Only the uploader or an admin can delete this' });
   if (row.ext_path) {
     // Shared-folder videos are only taken out of the library; the file stays.
     db.prepare('UPDATE media SET hidden = 1 WHERE id = ?').run(row.id);
@@ -114,7 +107,7 @@ mediaRouter.delete('/:id', requireMember, (req, res) => {
 });
 
 // Streaming: res.sendFile handles Range requests, so seeking is instant.
-mediaRouter.post('/rescan', requireMember, async (req, res) => {
+mediaRouter.post('/rescan', requireStaff, async (req, res) => {
   if (!sharedEnabled()) return res.json({ added: 0, removed: 0, total: 0, enabled: false });
   res.json({ ...(await scanShared()), enabled: true });
 });
@@ -165,7 +158,7 @@ mediaRouter.get('/:id/subtitles', async (req, res) => {
 });
 
 // Upload a .srt or .vtt file as the subtitle track.
-mediaRouter.put('/:id/subtitles', requireMember, express.text({ type: () => true, limit: '5mb' }), (req, res) => {
+mediaRouter.put('/:id/subtitles', requireStaff, express.text({ type: () => true, limit: '5mb' }), (req, res) => {
   const row = getMedia.get(req.params.id);
   if (!row?.dir && !row?.ext_path) return res.status(404).json({ error: 'Not found' });
   const text = typeof req.body === 'string' ? req.body : '';
@@ -193,7 +186,7 @@ mediaRouter.put('/:id/subtitles', requireMember, express.text({ type: () => true
  * offset and carries on. Movies of many GB upload fine over flaky Wi-Fi.
  */
 export const uploadRouter = express.Router();
-uploadRouter.use(requireAuth, requireMember);
+uploadRouter.use(requireAuth, requireStaff);
 
 const uploadFile = (id) => path.join(config.uploadsDir, `${id}.part`);
 
@@ -316,7 +309,7 @@ folderRouter.get('/', (req, res) => {
   res.json({ items: db.prepare('SELECT * FROM folders ORDER BY name COLLATE NOCASE').all().map(serializeFolder) });
 });
 
-folderRouter.post('/', requireMember, (req, res) => {
+folderRouter.post('/', requireStaff, (req, res) => {
   const name = folderName(req.body?.name);
   if (!name) return res.status(400).json({ error: 'Give the folder a name' });
   const parentId = req.body?.parentId || null;
@@ -327,7 +320,7 @@ folderRouter.post('/', requireMember, (req, res) => {
   res.status(201).json({ item: serializeFolder(row) });
 });
 
-folderRouter.patch('/:id', requireMember, (req, res) => {
+folderRouter.patch('/:id', requireStaff, (req, res) => {
   const row = getFolder.get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Folder not found' });
   if (req.body?.name !== undefined) {
@@ -344,7 +337,7 @@ folderRouter.patch('/:id', requireMember, (req, res) => {
   res.json({ item: serializeFolder(getFolder.get(row.id)) });
 });
 
-folderRouter.delete('/:id', requireMember, (req, res) => {
+folderRouter.delete('/:id', requireStaff, (req, res) => {
   const row = getFolder.get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Folder not found' });
   db.transaction(() => {

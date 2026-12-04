@@ -97,6 +97,8 @@ db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_media_ext_path ON media(ext_path)
 // Public rooms are open to everyone signed in; private ones to the people invited.
 addColumn('rooms', 'is_private', 'is_private INTEGER NOT NULL DEFAULT 0');
 addColumn('users', 'last_seen', 'last_seen INTEGER');
+// Moderators look after the library: upload, rename, move and delete videos.
+addColumn('users', 'is_moderator', 'is_moderator INTEGER NOT NULL DEFAULT 0');
 db.exec(`
 CREATE TABLE IF NOT EXISTS room_invites (
   room_id    TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
@@ -119,6 +121,11 @@ export function pickColor(seed) {
   return COLORS[h % COLORS.length];
 }
 
+/** Admins and moderators: the only people who may change the library. */
+export function isStaff(row) {
+  return !!row && !row.is_guest && !!(row.is_admin || row.is_moderator);
+}
+
 export function publicUser(row) {
   if (!row) return null;
   return {
@@ -127,7 +134,9 @@ export function publicUser(row) {
     displayName: row.display_name,
     color: row.color,
     isAdmin: !!row.is_admin,
+    isModerator: !row.is_admin && !row.is_guest && !!row.is_moderator,
     isGuest: !!row.is_guest,
+    canManageLibrary: isStaff(row),
     guestRoom: row.guest_room || null,
   };
 }

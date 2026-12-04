@@ -45,20 +45,25 @@ after(() => {
 
 let alice, bob, roomId;
 
-test('register with invite code, login, first user is admin', async () => {
-  assert.equal((await api('/api/auth/register', { method: 'POST', body: { username: 'alice', password: 'secret1', inviteCode: 'wrong' } })).status, 403);
-  const a = await api('/api/auth/register', { method: 'POST', body: { username: 'alice', password: 'secret1', displayName: 'Alice', inviteCode: INVITE } });
+test('open sign-up; only the first account (admin) needs the setup code', async () => {
+  assert.equal((await api('/api/info')).data.needsSetup, true);
+  assert.equal((await api('/api/auth/register', { method: 'POST', body: { username: 'alice', password: 'secret1' } })).status, 403);
+  assert.equal((await api('/api/auth/register', { method: 'POST', body: { username: 'alice', password: 'secret1', setupCode: 'wrong' } })).status, 403);
+  const a = await api('/api/auth/register', { method: 'POST', body: { username: 'alice', password: 'secret1', displayName: 'Alice', setupCode: INVITE } });
   assert.equal(a.status, 201);
   assert.equal(a.data.user.isAdmin, true);
-  const b = await api('/api/auth/register', { method: 'POST', body: { username: 'bob', password: 'secret2', displayName: 'Bob', inviteCode: INVITE } });
+  assert.equal((await api('/api/info')).data.needsSetup, false);
+  // Everyone after that signs up freely.
+  const b = await api('/api/auth/register', { method: 'POST', body: { username: 'bob', password: 'secret2', displayName: 'Bob' } });
+  assert.equal(b.status, 201);
   assert.equal(b.data.user.isAdmin, false);
+  assert.equal(b.data.user.canManageLibrary, false);
+  assert.equal((await api('/api/auth/register', { method: 'POST', body: { username: 'Bob', password: 'secret3' } })).status, 409);
   assert.equal((await api('/api/auth/login', { method: 'POST', body: { username: 'bob', password: 'nope' } })).status, 401);
   const login = await api('/api/auth/login', { method: 'POST', body: { username: 'BOB', password: 'secret2' } });
   assert.equal(login.status, 200);
   alice = a.data;
   bob = login.data;
-  assert.equal((await api('/api/auth/invite', { token: bob.token })).status, 403);
-  assert.equal((await api('/api/auth/invite', { token: alice.token })).data.inviteCode, INVITE);
 });
 
 test('rooms, chat, sync and voice signalling between two clients', async () => {
@@ -119,6 +124,48 @@ test('rooms, chat, sync and voice signalling between two clients', async () => {
   assert.equal((await sig).from, sb.id);
 
   sa.close();
+  sb.close();
+});
+
+test('only moderators and admins change the library; the admin appoints moderators', async () => {
+  // A plain member can watch but not upload, delete, move or make folders.
+  for (const [p, method, body] of [
+    ['/api/uploads', 'POST', { filename: 'x.mp4', size: 1 }],
+    ['/api/folders', 'POST', { name: 'x' }],
+    ['/api/media/rescan', 'POST'],
+    ['/api/media/anything', 'DELETE'],
+    ['/api/media/anything', 'PATCH', { folderId: null }],
+  ]) {
+    assert.equal((await api(p, { token: bob.token, method, body })).status, 403, `${method} ${p}`);
+  }
+  const af = await api('/api/folders', { token: alice.token, method: 'POST', body: { name: 'Admin made' } });
+  assert.equal(af.status, 201);
+  assert.equal((await api(`/api/folders/${af.data.item.id}`, { token: alice.token, method: 'DELETE' })).status, 204);
+
+  // Only the admin can appoint, and only full accounts.
+  assert.equal((await api(`/api/users/${bob.user.id}`, { token: bob.token, method: 'PATCH', body: { role: 'moderator' } })).status, 403);
+  assert.equal((await api(`/api/users/${alice.user.id}`, { token: alice.token, method: 'PATCH', body: { role: 'moderator' } })).status, 400);
+  const guest = (await api('/api/auth/guest', { method: 'POST', body: { displayName: 'Mo' } })).data;
+  assert.equal((await api(`/api/users/${guest.user.id}`, { token: alice.token, method: 'PATCH', body: { role: 'moderator' } })).status, 400);
+
+  // Bob is told at once, and can manage the library from then on.
+  const sb = io(BASE, { auth: { token: bob.token }, transports: ['websocket'] });
+  await once(sb, 'connect');
+  const told = once(sb, 'session:updated');
+  const made = await api(`/api/users/${bob.user.id}`, { token: alice.token, method: 'PATCH', body: { role: 'moderator' } });
+  assert.equal(made.status, 200);
+  assert.ok(made.data.user.isModerator && made.data.user.canManageLibrary);
+  assert.ok((await told).user.isModerator);
+  assert.ok((await api('/api/auth/me', { token: bob.token })).data.user.canManageLibrary);
+  assert.ok((await api('/api/users', { token: alice.token })).data.items.find((u) => u.id === bob.user.id).isModerator);
+  const f = await api('/api/folders', { token: bob.token, method: 'POST', body: { name: 'Mod made' } });
+  assert.equal(f.status, 201);
+
+  // Taking the role back locks him out again; then he gets it back for the tests below.
+  assert.equal((await api(`/api/users/${bob.user.id}`, { token: alice.token, method: 'PATCH', body: { role: 'member' } })).status, 200);
+  assert.equal((await api(`/api/folders/${f.data.item.id}`, { token: bob.token, method: 'DELETE' })).status, 403);
+  assert.equal((await api(`/api/folders/${f.data.item.id}`, { token: alice.token, method: 'DELETE' })).status, 204);
+  assert.equal((await api(`/api/users/${bob.user.id}`, { token: alice.token, method: 'PATCH', body: { role: 'moderator' } })).status, 200);
   sb.close();
 });
 
@@ -245,7 +292,6 @@ test('guests sign in with just a name and can use every public room', async () =
     ['/api/uploads', 'POST', { filename: 'x.mp4', size: 1 }],
     ['/api/folders', 'POST', { name: 'x' }],
     ['/api/rooms', 'POST', { name: 'x' }],
-    ['/api/auth/invite', 'GET'],
     [`/api/rooms/${roomId}/invites`, 'POST', { userId: bob.user.id }],
   ]) {
     assert.equal((await api(p, { token, method, body })).status, 403, `${method} ${p}`);

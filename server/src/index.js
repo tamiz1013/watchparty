@@ -7,7 +7,7 @@ import cors from 'cors';
 import { Server } from 'socket.io';
 import { config } from './config.js';
 import { db } from './db.js';
-import { authRouter } from './auth.js';
+import { authRouter, needsSetup } from './auth.js';
 import { mediaRouter, uploadRouter, folderRouter, cleanStaleUploads } from './routes/media.js';
 import { attachRealtime, roomsRouter, usersRouter } from './realtime.js';
 import { resumePending, watchInbox } from './media/processor.js';
@@ -31,7 +31,8 @@ app.get('/api/info', (req, res) => {
   res.json({
     name: config.serverName,
     version: pkg.version,
-    registration: 'invite',
+    registration: 'open',
+    needsSetup: needsSetup(),
     guests: config.allowGuests,
     sharedFolder: !!config.sharedDir,
     publicUrl: config.publicUrl || null,
@@ -114,7 +115,7 @@ server.listen(config.port, config.host, () => {
   console.log(`[watchparty] data: ${config.dataDir}`);
   console.log(`[watchparty] web app: ${hasWeb ? 'enabled' : 'not found at ' + config.webDir}`);
   if (config.lanUrls.length) console.log(`[watchparty] local network: ${config.lanUrls.join(', ')}`);
-  if (users === 0) console.log(`[watchparty] no accounts yet — the first person to register becomes admin. Invite code: ${config.inviteCode}`);
+  if (users === 0) console.log(`[watchparty] no accounts yet — the first account becomes admin and needs the setup code: ${config.inviteCode}`);
   if (!config.turnUrls.length) console.log('[watchparty] TURN not configured: voice may fail for friends behind strict NAT');
 });
 

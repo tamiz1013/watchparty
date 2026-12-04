@@ -78,6 +78,7 @@ export function openPeople({ room = null, onOpenRoom } = {}) {
   const countEl = h('span.badge.gray', '0');
   const segAll = h('button', { type: 'button', onclick: () => setFilter('all') }, 'Everyone');
   const segOnline = h('button', { type: 'button', onclick: () => setFilter('online') }, 'Online');
+  const segStaff = h('button', { type: 'button', onclick: () => setFilter('staff'), title: 'Admins and moderators' }, 'Team');
   const search = h('input.input.search', {
     placeholder: 'Search people…',
     oninput: debounce((e) => {
@@ -95,7 +96,7 @@ export function openPeople({ room = null, onOpenRoom } = {}) {
       h('div.grow'),
       h('button.btn.icon.ghost', { title: 'Close (Esc)', onclick: () => close() }, icon('x'))
     ),
-    h('div.people-tools', h('div.seg', segAll, segOnline), search),
+    h('div.people-tools', h('div.seg', segAll, segOnline, segStaff), search),
     h('div.drawer-body', listEl)
   );
   const backdrop = h('div.drawer-backdrop', { onclick: () => close() });
@@ -105,6 +106,7 @@ export function openPeople({ room = null, onOpenRoom } = {}) {
     filter = f;
     segAll.classList.toggle('on', f === 'all');
     segOnline.classList.toggle('on', f === 'online');
+    segStaff.classList.toggle('on', f === 'staff');
     render();
   }
 
@@ -122,6 +124,13 @@ export function openPeople({ room = null, onOpenRoom } = {}) {
     }
     if (me.isAdmin && !p.isYou) {
       if (items.length) items.push('-');
+      if (!p.isGuest && !p.isAdmin) {
+        items.push(
+          p.isModerator
+            ? { label: 'Remove moderator role', icon: 'shield', onClick: () => setRole(p, 'member') }
+            : { label: 'Make moderator', icon: 'shield', onClick: () => setRole(p, 'moderator') }
+        );
+      }
       items.push({
         label: p.isGuest ? 'Remove guest' : 'Remove account',
         icon: 'userX',
@@ -131,7 +140,7 @@ export function openPeople({ room = null, onOpenRoom } = {}) {
             title: `Remove ${p.displayName}?`,
             description: p.isGuest
               ? 'They are signed out right away. They could come back as a new guest.'
-              : 'Their account is deleted and they are signed out right away. Videos they uploaded stay in the library. They could sign up again with the invite code.',
+              : 'Their account is deleted and they are signed out right away. Videos they uploaded stay in the library. They could make a new account later.',
             confirm: 'Remove',
             danger: true,
           });
@@ -147,6 +156,24 @@ export function openPeople({ room = null, onOpenRoom } = {}) {
       });
     }
     return items;
+  }
+
+  async function setRole(p, role) {
+    if (role === 'moderator') {
+      const ok = await confirmDialog({
+        title: `Make ${p.displayName} a moderator?`,
+        description: 'Moderators can upload videos and rename, move and delete videos and folders in the library. You can take it back any time.',
+        confirm: 'Make moderator',
+      });
+      if (!ok) return;
+    }
+    try {
+      await api(`/api/users/${encodeURIComponent(p.id)}`, { method: 'PATCH', body: { role } });
+      toast(role === 'moderator' ? `${p.displayName} is now a moderator` : `${p.displayName} is no longer a moderator`, 'success');
+      load();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
   }
 
   function row(p) {
@@ -184,6 +211,7 @@ export function openPeople({ room = null, onOpenRoom } = {}) {
           p.displayName,
           p.isYou ? h('span.dim', ' (you)') : null,
           p.isAdmin ? h('span.tag.accent', 'admin') : null,
+          p.isModerator ? h('span.tag.mod', 'moderator') : null,
           p.isGuest ? h('span.tag', 'guest') : null
         ),
         statusLine(p)
@@ -193,7 +221,7 @@ export function openPeople({ room = null, onOpenRoom } = {}) {
   }
 
   function render() {
-    const shown = people.filter((p) => (filter === 'all' || p.online) && (!query || p.displayName.toLowerCase().includes(query) || (p.username || '').toLowerCase().includes(query)));
+    const shown = people.filter((p) => (filter === 'all' || (filter === 'online' ? p.online : p.isAdmin || p.isModerator)) && (!query || p.displayName.toLowerCase().includes(query) || (p.username || '').toLowerCase().includes(query)));
     const online = shown.filter((p) => p.online);
     const offline = shown.filter((p) => !p.online);
     countEl.textContent = `${people.filter((p) => p.online).length} online`;
@@ -201,7 +229,7 @@ export function openPeople({ room = null, onOpenRoom } = {}) {
       listEl,
       online.length ? [h('div.group-head', `Online — ${online.length}`), online.map(row)] : null,
       offline.length ? [h('div.group-head', `Offline — ${offline.length}`), offline.map(row)] : null,
-      shown.length ? null : h('div.empty-note', query ? 'Nobody matches that name.' : filter === 'online' ? 'Nobody else is online right now.' : 'Nobody here yet.')
+      shown.length ? null : h('div.empty-note', query ? 'Nobody matches that name.' : filter === 'online' ? 'Nobody else is online right now.' : filter === 'staff' ? 'No moderators yet. Open someone’s ⋯ menu to make them one.' : 'Nobody here yet.')
     );
   }
 

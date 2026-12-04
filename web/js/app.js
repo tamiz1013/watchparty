@@ -172,6 +172,17 @@ function wireSocket(socket) {
     });
   });
 
+  // The admin made you a moderator, or took it back.
+  socket.on('session:updated', ({ user, by }) => {
+    const was = !!session.user?.isModerator;
+    session.user = { ...session.user, ...user };
+    session.save();
+    if (was !== !!user.isModerator) {
+      toast(user.isModerator ? `${by} made you a moderator — you can now upload, move and delete videos` : `${by} took back your moderator role`, user.isModerator ? 'success' : 'info', 7000);
+    }
+    window.dispatchEvent(new CustomEvent('role-changed'));
+  });
+
   socket.on('session:removed', () => {
     toast('An admin removed you from this server', 'error', 8000);
     signOut();

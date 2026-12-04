@@ -2,21 +2,23 @@ import { api, session } from '../api.js';
 import { h, icon, brand } from '../ui.js';
 
 export function renderAuth(root, { onSignedIn, prefill = {} }) {
-  let mode = prefill.guestRoom ? 'guest' : prefill.inviteCode ? 'register' : 'signin';
+  let mode = prefill.guestRoom ? 'guest' : 'signin';
   let guestsAllowed = true;
+  let needsSetup = false; // brand-new server: the first account needs the setup code
   let roomInfo = null; // { id, name } of the room a guest link points at
 
   const username = h('input.input', { placeholder: 'e.g. tamiz', autocomplete: 'username', spellcheck: false, value: session.user?.username || '' });
   const displayName = h('input.input', { placeholder: 'How friends see you', maxlength: 32 });
   const password = h('input.input', { type: 'password', placeholder: '••••••••', autocomplete: 'current-password' });
-  const invite = h('input.input', { placeholder: 'Ask the person who runs the server', value: prefill.inviteCode || '', spellcheck: false });
+  const invite = h('input.input', { placeholder: 'Printed when the server started', spellcheck: false });
   const guestName = h('input.input', { placeholder: 'Your name', maxlength: 32, autocomplete: 'nickname', value: localStorage.getItem('watchparty.guestName') || '' });
   const roomInput = h('input.input', { placeholder: 'Leave empty to look around first', spellcheck: false, value: prefill.guestRoom || '' });
   const guestRoomCard = h('div.guest-room.hidden');
   const errorEl = h('div.error-text');
   const submit = h('button.btn.primary.lg', { type: 'submit' });
 
-  const regOnly = [h('div.field', h('label', 'Display name'), displayName), h('div.field', h('label', 'Invite code'), invite)];
+  const setupField = h('div.field', h('label', 'Setup code'), invite, h('span.hint', 'Only for the very first account, which becomes the admin.'));
+  const regOnly = [h('div.field', h('label', 'Display name'), displayName), setupField];
   const accountOnly = [h('div.field', h('label', 'Username'), username), h('div.field', h('label', 'Password'), password)];
   const roomField = h('div.field', h('label', 'Room link ', h('span.dim', '(optional)')), roomInput, h('span.hint', 'Got a link from a friend? Paste it to go straight to their room.'));
   const guestOnly = [guestRoomCard, h('div.field', h('label', 'Your name'), guestName), roomField];
@@ -34,6 +36,7 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
     segGuest.classList.toggle('on', m === 'guest');
     segGuest.classList.toggle('hidden', !guestsAllowed);
     regOnly.forEach((el) => el.classList.toggle('hidden', m !== 'register'));
+    setupField.classList.toggle('hidden', m !== 'register' || !needsSetup);
     accountOnly.forEach((el) => el.classList.toggle('hidden', m === 'guest'));
     guestOnly.forEach((el) => el.classList.toggle('hidden', m !== 'guest'));
     guestRoomCard.classList.toggle('hidden', m !== 'guest' || !roomInfo);
@@ -41,7 +44,7 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
     password.autocomplete = m === 'register' ? 'new-password' : 'current-password';
     submit.textContent = m === 'register' ? 'Create account' : m === 'guest' ? (roomInfo ? 'Join the room' : 'Continue as guest') : 'Sign in';
     heading.textContent = m === 'guest' && roomInfo ? 'You’re invited!' : 'Welcome to WatchParty';
-    subheading.textContent = m === 'guest' ? 'No account needed: pick a name, then watch on your own or join any open room.' : 'Sign in to your group’s server.';
+    subheading.textContent = m === 'guest' ? 'No account needed: pick a name, then watch on your own or join any open room.' : m === 'register' ? 'Free, and it takes ten seconds. With an account you can start rooms and invite friends.' : 'Welcome back. Sign in to carry on watching.';
     errorEl.textContent = '';
   }
 
@@ -88,7 +91,7 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
             return onSignedIn(res.room?.id);
           }
           const path = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
-          const body = mode === 'register' ? { username: username.value.trim(), password: password.value, displayName: displayName.value.trim(), inviteCode: invite.value.trim() } : { username: username.value.trim(), password: password.value };
+          const body = mode === 'register' ? { username: username.value.trim(), password: password.value, displayName: displayName.value.trim(), setupCode: invite.value.trim() || undefined } : { username: username.value.trim(), password: password.value };
           session.token = '';
           const res = await api(path, { method: 'POST', body, server });
           session.server = server;
@@ -138,10 +141,10 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
   setMode(mode);
   api('/api/info', { server: location.origin })
     .then((info) => {
-      if (info.guests === false) {
-        guestsAllowed = false;
-        setMode(mode);
-      }
+      guestsAllowed = info.guests !== false;
+      needsSetup = !!info.needsSetup;
+      if (needsSetup && mode === 'signin') mode = 'register';
+      setMode(mode);
     })
     .catch(() => {});
   if (prefill.guestRoom) loadRoomInfo(location.origin, prefill.guestRoom);

@@ -117,13 +117,13 @@ cat <<EOF
   🎬  WatchParty is running
 
   Server address : ${ADDRESS}
-  Invite code    : ${INVITE_CODE}
+  Setup code     : ${INVITE_CODE}   (first account only)
 $( $WITH_JELLYFIN && echo "  Jellyfin       : ${JELLYFIN_PUBLIC_URL:-http://${PUBLIC_IP}:8096}  (finish setup in the browser)" )
 
   1. Open the server's address in a browser → Create account with
-     the invite code. The first account becomes the admin.
-  2. Send friends the address + invite code
-     (Settings → Invite friends → "Invite message").
+     the setup code. The first account becomes the admin.
+  2. Send friends the address: they make a free account or join as
+     a guest (Settings → Invite friends → "Invite message").
   3. Big files: copy them into ${DATA_PATH}/inbox and they are
      imported automatically.
 
