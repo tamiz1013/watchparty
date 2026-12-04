@@ -88,6 +88,12 @@ Open `https://watch.example.com`: it should say *"WatchParty server is running"*
 
 **Sharing over Tailscale:** go to login.tailscale.com → **Machines** → your server → **⋯ → Share…** → send the link. The friend accepts it and uses `http://<tailscale-ip>:4000` as the server in WatchParty.
 
+### No app needed: browser and guest links
+
+- Open the server's address in any browser (`http://localhost:4000`, `http://<lan-ip>:4000`, `http://<tailscale-ip>:4000` or your public address) to use WatchParty without installing anything. Our Library and YouTube / YouTube Music work in the browser. **Netflix needs the desktop app** (its DRM only works there).
+- **Guest links:** in a room, click **Invite → Copy guest link**. Anyone who opens it types just a name and is in, no account needed. Guests can watch, chat, talk and press play or pause. They can't upload, change the library or make rooms. Turn guests off with `ALLOW_GUESTS=false` in `deploy/.env`.
+- **Voice in the browser** needs an `https://` address (the public one) or `localhost`. On plain `http://` links, chat and watching still work, but the browser won't allow the microphone.
+
 ### Useful commands (on the server)
 
 ```bash
@@ -98,7 +104,8 @@ docker compose -f docker-compose.home.yml down           # stop (data is kept)
 grep INVITE_CODE .env                                    # invite code
 ```
 
-- **Big movies:** copy them into `~/<DIR>/deploy/data/inbox/` and they're imported automatically.
+- **Big movies:** copy them into `~/<DIR>/deploy/data/inbox/` and they're imported automatically (an instant move, no upload). Sub-folders become library folders: `inbox/Anime/Naruto/ep1.mkv` lands in **Anime › Naruto**.
+- **Uploading from the same Wi-Fi as the server:** the app and the browser send the file straight to the server's local address (shown as `⚡ Local network` in the upload list), so it goes at full Wi-Fi speed, not through the internet. On the server itself, open `http://localhost:4000` and upload, or use the inbox folder.
 - **Plex or Jellyfin on the same server?** Add `~/<DIR>/deploy/data/media/library` as a library and everything the group uploads also shows up on your TV and phone.
 - **Disk:** converted movies are ~2–4 GB each, and originals are deleted after converting.
 
