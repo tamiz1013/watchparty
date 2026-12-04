@@ -1,5 +1,5 @@
 // End-to-end smoke test: boots a real server on a temp data dir and drives it
-// like two desktop apps would. Run with: npm test
+// like two browsers would. Run with: npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';

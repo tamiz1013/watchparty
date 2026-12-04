@@ -1,13 +1,12 @@
-import { api, connectSocket, disconnectSocket, normalizeServer, session, IS_WEB } from './api.js';
+import { api, connectSocket, disconnectSocket, session } from './api.js';
 import { toast } from './ui.js';
 import { renderAuth } from './views/auth.js';
 import { renderLobby } from './views/lobby.js';
 import { renderRoom } from './views/room.js';
 import { openSettings } from './views/settings.js';
-import { initUpdates } from './updates.js';
 
 const root = document.getElementById('view');
-document.body.classList.add(`platform-${window.desktop?.platform || 'web'}`);
+document.body.classList.add('platform-web');
 
 let teardown = null;
 let pendingRoom = null;
@@ -50,9 +49,9 @@ function showAuth(prefill) {
   );
 }
 
-/** Browser version: keep the address bar meaningful (and shareable). */
+/** Keep the address bar meaningful (and shareable). */
 function setPath(path) {
-  if (IS_WEB && location.pathname !== path) history.replaceState(null, '', path);
+  if (location.pathname !== path) history.replaceState(null, '', path);
 }
 
 function showLobby() {
@@ -91,31 +90,6 @@ async function start() {
   showLobby();
 }
 
-// watchparty://join?server=https://watch.example.com&room=abc123&invite=CODE
-function handleDeepLink(url) {
-  let u;
-  try {
-    u = new URL(url);
-  } catch {
-    return;
-  }
-  const server = normalizeServer(u.searchParams.get('server') || '');
-  const room = u.searchParams.get('room');
-  const inviteCode = u.searchParams.get('invite') || '';
-  if (server && server !== session.server) {
-    signOutQuiet();
-    session.server = server;
-    session.save();
-    pendingRoom = room;
-    return showAuth({ server, inviteCode });
-  }
-  if (!session.token) {
-    pendingRoom = room;
-    return showAuth({ server: session.server, inviteCode });
-  }
-  if (room) showRoom(room);
-}
-
 function signOutQuiet() {
   session.signOut();
   disconnectSocket();
@@ -127,21 +101,12 @@ window.addEventListener('session-expired', () => {
   signOut();
 });
 
-window.desktop?.onDeepLink?.(handleDeepLink);
-window.desktop?.onMenu?.((cmd) => {
-  if (cmd === 'settings' && session.token) settings();
-});
-
 // Files dropped outside the library should not navigate the app away.
 window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', (e) => e.preventDefault());
 
 session.load();
-if (IS_WEB) {
-  // /join/<room> (guest link) or /room/<room> (after a refresh)
-  const m = location.pathname.match(/^\/(join|room)\/([\w-]+)/);
-  if (m) pendingRoom = m[2];
-} else {
-  initUpdates();
-}
+// /join/<room> (guest link) or /room/<room> (after a refresh)
+const m = location.pathname.match(/^\/(join|room)\/([\w-]+)/);
+if (m) pendingRoom = m[2];
 start();

@@ -22,9 +22,7 @@ DIR="${DIR:-watchparty}"                # relative to the remote home folder
 
 echo "▸ Copying code to ${TARGET}:~/${DIR}"
 ssh "$TARGET" "mkdir -p ~/${DIR}"
-# From desktop/ only the UI is needed (it is also the browser version).
 rsync -az --delete \
-  --include 'desktop/' --include 'desktop/src/' --include 'desktop/src/renderer/***' --exclude 'desktop/**' \
   --exclude node_modules --exclude 'server/data/' \
   --exclude 'deploy/.env' --exclude 'deploy/home.env' --exclude 'deploy/data/' --exclude .git --exclude .DS_Store \
   "$ROOT/" "${TARGET}:~/${DIR}/"

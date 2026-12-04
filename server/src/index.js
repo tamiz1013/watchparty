@@ -17,8 +17,8 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', true);
 
-// The desktop app runs from file://, so allow any origin. Auth is by bearer
-// token (never cookies), which makes this safe.
+// Any origin is allowed: auth is by bearer token (never cookies), which makes
+// this safe.
 app.use(cors({ exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length'] }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -55,7 +55,7 @@ app.use('/api/uploads', uploadRouter);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 /*
- * The browser version: the very same UI as the desktop app, served from here.
+ * The website (web/), served from here.
  * Open http(s)://<server>/ in any browser, or a guest link /join/<room>.
  */
 const require = createRequire(import.meta.url);
@@ -80,7 +80,7 @@ if (hasWeb) {
   const page = () => fs.readFileSync(webIndex, 'utf8').replace('<head>', '<head>\n    <base href="/" />');
   app.get(['/', '/join/:roomId', '/room/:roomId'], (req, res) => res.type('html').set('Cache-Control', 'no-cache').send(page()));
 } else {
-  app.get('/', (req, res) => res.type('text').send(`${config.serverName} server is running. Use the WatchParty app to connect.`));
+  app.get('/', (req, res) => res.type('text').send(`${config.serverName} server is running. The website files (web/) were not found.`));
 }
 
 app.use((err, req, res, _next) => {

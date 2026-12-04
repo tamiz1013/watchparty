@@ -82,8 +82,8 @@ export function renderLobby(root, { onEnterRoom, onSettings }) {
       grid,
       h(
         'div.howto',
-        h('div.card', h('div.logo.netflix', { style: { width: '36px', height: '36px', borderRadius: '10px', display: 'grid', placeItems: 'center', fontSize: '20px' } }, 'N'), h('h4', 'Netflix & YouTube'), h('p', 'Each friend signs in to their own account once, inside the app. Whoever presses play, pause or seeks controls it for everyone.')),
-        h('div.card', h('div.logo.library', { style: { width: '36px', height: '36px', borderRadius: '10px', display: 'grid', placeItems: 'center' } }, icon('library')), h('h4', 'Your own videos'), h('p', 'Upload any movie file to Our Library. The server converts it for smooth streaming and everyone can watch.')),
+        h('div.card', h('div.logo.youtube', { style: { width: '36px', height: '36px', borderRadius: '10px', display: 'grid', placeItems: 'center' } }, icon('play')), h('h4', 'YouTube & Music'), h('p', 'Paste a YouTube or YouTube Music link and it plays for everyone. Whoever presses play, pause or seeks controls it for everyone.')),
+        h('div.card', h('div.logo.library', { style: { width: '36px', height: '36px', borderRadius: '10px', display: 'grid', placeItems: 'center' } }, icon('library')), h('h4', 'Your own videos'), h('p', 'Everything in the server’s downloads folder is in Our Library, and anyone can upload more. It plays on any device, phone included.')),
         h('div.card', h('div.logo.link', { style: { width: '36px', height: '36px', borderRadius: '10px', display: 'grid', placeItems: 'center' } }, icon('mic')), h('h4', 'Talk while you watch'), h('p', 'Join voice in a room to talk. Wear headphones so the movie audio does not echo to your friends.'))
       )
     )

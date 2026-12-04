@@ -31,12 +31,6 @@ export class Voice extends EventTarget {
 
   async join() {
     if (this.active) return;
-    const allowed = await window.desktop?.requestMic?.();
-    if (allowed === false) {
-      const err = new Error('Microphone access is off for WatchParty. Turn it on in System Settings → Privacy & Security → Microphone.');
-      err.code = 'mic-denied';
-      throw err;
-    }
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       video: false,

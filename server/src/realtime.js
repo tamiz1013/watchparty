@@ -16,7 +16,7 @@ import { mediaEvents } from './media/processor.js';
  * converges automatically instead of drifting.
  */
 
-const SOURCE_KINDS = new Set(['library', 'netflix', 'youtube', 'ytmusic', 'web']);
+const SOURCE_KINDS = new Set(['library', 'youtube', 'ytmusic']);
 const MAX_MESSAGE = 2000;
 
 const rooms = new Map(); // roomId -> live room

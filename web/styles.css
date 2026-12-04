@@ -17,7 +17,6 @@
   --ok: #22c55e;
   --warn: #f59e0b;
   --danger: #ef4444;
-  --netflix: #e50914;
   --youtube: #ff0033;
   --radius: 12px;
   --radius-sm: 8px;
@@ -74,13 +73,6 @@ a {
 .app,
 #view {
   height: 100%;
-}
-.drag-region {
-  position: fixed;
-  inset: 0 0 auto 0;
-  height: 14px;
-  -webkit-app-region: drag;
-  z-index: 1;
 }
 .hidden {
   display: none !important;
@@ -440,12 +432,6 @@ svg {
   position: relative;
   z-index: 5;
 }
-.platform-darwin .topbar {
-  padding-left: 86px;
-}
-.fullscreen .topbar {
-  padding-left: 16px;
-}
 .topbar > * {
   -webkit-app-region: no-drag;
 }
@@ -610,53 +596,6 @@ svg {
   flex-direction: column;
   background: #000;
 }
-.webbar {
-  height: 44px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  background: var(--bg-elev);
-  border-bottom: 1px solid var(--line);
-}
-.webbar .url {
-  flex: 1;
-  min-width: 0;
-  height: 30px;
-  border-radius: 8px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 10px;
-  font-size: 12.5px;
-  color: var(--text-2);
-}
-.webbar .url input {
-  flex: 1;
-  border: 0;
-  background: transparent;
-  outline: none;
-  min-width: 0;
-}
-.webbar .site-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  flex: none;
-}
-.diverged {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  background: rgba(245, 158, 11, 0.12);
-  border-bottom: 1px solid rgba(245, 158, 11, 0.3);
-  color: #fde68a;
-  font-size: 13px;
-}
 .stage {
   position: relative;
   flex: 1;
@@ -664,7 +603,6 @@ svg {
   background: #000;
   overflow: hidden;
 }
-.stage webview,
 .stage video {
   position: absolute;
   inset: 0;
@@ -696,7 +634,7 @@ svg {
 }
 .source-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(120px, 160px));
+  grid-template-columns: repeat(4, minmax(120px, 160px));
   gap: 14px;
 }
 .source-card {
@@ -736,13 +674,6 @@ svg {
 .source-card span {
   font-size: 12px;
   color: var(--text-3);
-}
-.logo.netflix {
-  background: #000;
-  color: var(--netflix);
-  border: 1px solid #2a0003;
-  font-family: Georgia, serif;
-  font-size: 30px;
 }
 .logo.youtube {
   background: var(--youtube);
@@ -1669,57 +1600,11 @@ video::cue {
 
 @media (max-width: 1200px) {
   .source-grid {
-    grid-template-columns: repeat(3, minmax(120px, 160px));
+    grid-template-columns: repeat(4, minmax(110px, 140px));
   }
   :root {
     --sidebar: 300px;
   }
-}
-
-/* ---------------------------------------------------------------- updates */
-.update-card {
-  position: fixed;
-  left: 18px;
-  bottom: 18px;
-  z-index: 80;
-  width: 320px;
-  padding: 14px;
-  border-radius: 14px;
-  background: #1a1a25;
-  border: 1px solid rgba(124, 92, 255, 0.45);
-  box-shadow: var(--shadow);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  animation: toastIn 0.25s ease-out;
-}
-.update-head {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-}
-.update-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: var(--accent-soft);
-  color: #c4b5fd;
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-.update-icon svg {
-  width: 17px;
-  height: 17px;
-}
-.notes {
-  margin: 0;
-  padding-left: 18px;
-  color: var(--text-2);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  user-select: text;
 }
 
 /* ---------------------------------------------------------- library folders */
@@ -1813,7 +1698,7 @@ video::cue {
   cursor: grab;
 }
 
-/* ---------------------------------------------------------- browser version */
+/* ---------------------------------------------------------- embeds & notices */
 a.btn {
   text-decoration: none;
 }
@@ -1935,4 +1820,165 @@ body.platform-web .drag-region {
 .media-card .tag.src {
   background: rgba(34, 197, 94, 0.14);
   color: #4ade80;
+}
+
+/* ---------------------------------------------------------- phones */
+@media (max-width: 760px) {
+  html,
+  body {
+    height: 100dvh;
+  }
+  .topbar {
+    gap: 6px;
+    padding: 0 8px;
+    padding-top: env(safe-area-inset-top);
+  }
+  /* Icon-only buttons in the room's top bar. */
+  .topbar .btn.sm {
+    font-size: 0;
+    gap: 0;
+    padding: 0 10px;
+  }
+  .topbar .btn.sm svg {
+    width: 18px;
+    height: 18px;
+  }
+  .topbar .title {
+    font-size: 14px;
+    flex: 1;
+    overflow: hidden;
+  }
+  .topbar .title .room-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .topbar .title .sub,
+  .topbar .spacer,
+  .conn {
+    display: none;
+  }
+  /* Video on top, chat underneath. */
+  .room {
+    flex-direction: column;
+  }
+  .stage-col {
+    flex: none;
+    height: min(56.25vw, 42dvh);
+  }
+  .room.sidebar-hidden .stage-col {
+    flex: 1;
+    height: auto;
+  }
+  .sidebar {
+    width: 100%;
+    flex: 1;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .voice-panel {
+    padding: 8px 12px;
+    gap: 6px;
+  }
+  .voice-panel .hint {
+    font-size: 11.5px;
+  }
+  .stage-empty {
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 12px;
+    overflow-y: auto;
+  }
+  .stage-empty h2 {
+    font-size: 17px;
+  }
+  .stage-empty p {
+    display: none;
+  }
+  .source-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    width: 100%;
+  }
+  .source-card {
+    padding: 10px 4px;
+    gap: 6px;
+    border-radius: 12px;
+  }
+  .source-card .logo {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+  .source-card .logo svg {
+    width: 18px;
+    height: 18px;
+  }
+  .source-card b {
+    font-size: 11.5px;
+  }
+  .source-card span {
+    display: none;
+  }
+  .controls .now-title {
+    visibility: hidden;
+  }
+  .controls .time {
+    font-size: 11px;
+    margin-left: 2px;
+    white-space: nowrap;
+  }
+  .controls .volume {
+    display: none;
+  }
+  .drawer {
+    width: 100vw;
+  }
+  .drawer-head {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 12px 10px;
+    padding-top: calc(12px + env(safe-area-inset-top));
+  }
+  .drawer-head h2 {
+    font-size: 18px;
+  }
+  .drawer-head .hint {
+    display: none;
+  }
+  .drawer-head .search {
+    order: 10;
+    flex-basis: 100%;
+    width: 100%;
+  }
+  .drawer-head .btn:not(.icon) {
+    font-size: 0;
+    gap: 0;
+    padding: 0 11px;
+  }
+  .drawer-body {
+    padding: 14px 12px 30px;
+  }
+  .lobby {
+    padding: 20px 16px 40px;
+  }
+  .lobby-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+  .lobby-head h1 {
+    font-size: 24px;
+  }
+  .room-grid {
+    grid-template-columns: 1fr;
+  }
+  .howto {
+    grid-template-columns: 1fr;
+    margin-top: 24px;
+  }
+  .stage-empty.web-notice h2 {
+    font-size: 17px;
+  }
 }

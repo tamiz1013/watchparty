@@ -98,8 +98,8 @@ export const config = {
   publicUrl: (env.PUBLIC_URL || '').trim().replace(/\/+$/, ''),
   guestTokenTtl: '7d',
 
-  // The browser version of the app (same files as the desktop renderer).
-  webDir: path.resolve(env.WEB_DIR || path.join(here, '..', '..', 'desktop', 'src', 'renderer')),
+  // The website (web/ at the top of the repository).
+  webDir: path.resolve(env.WEB_DIR || path.join(here, '..', '..', 'web')),
 
   get lanUrls() {
     return lanUrls(this.port);

@@ -1,13 +1,11 @@
-import { api, normalizeServer, session, IS_WEB } from '../api.js';
-import { h, icon, debounce } from '../ui.js';
+import { api, session } from '../api.js';
+import { h, icon } from '../ui.js';
 
 export function renderAuth(root, { onSignedIn, prefill = {} }) {
   let mode = prefill.guestRoom ? 'guest' : prefill.inviteCode ? 'register' : 'signin';
   let guestsAllowed = true;
   let roomInfo = null; // { id, name } of the room a guest link points at
 
-  const serverInput = h('input.input', { value: prefill.server || session.server || '', placeholder: 'watch.example.com or 203.0.113.5:4000', spellcheck: false });
-  const statusEl = h('span.server-status', h('span.dot'), 'Enter your server address');
   const username = h('input.input', { placeholder: 'e.g. tamiz', autocomplete: 'username', spellcheck: false, value: session.user?.username || '' });
   const displayName = h('input.input', { placeholder: 'How friends see you', maxlength: 32 });
   const password = h('input.input', { type: 'password', placeholder: '••••••••', autocomplete: 'current-password' });
@@ -47,7 +45,7 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
     errorEl.textContent = '';
   }
 
-  /** "abc123", "https://x/join/abc123" or "watchparty://join?room=abc123" -> "abc123" */
+  /** "abc123" or "https://x/join/abc123" -> "abc123" */
   function parseRoom(text) {
     const t = String(text || '').trim();
     const m = t.match(/\/join\/([\w-]+)/) || t.match(/[?&]room=([\w-]+)/);
@@ -66,28 +64,6 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
     setMode(mode);
   }
 
-  const check = debounce(async () => {
-    const server = normalizeServer(serverInput.value);
-    if (!server) return setStatus('', 'Enter your server address');
-    setStatus('warn', 'Checking…');
-    try {
-      const info = await api('/api/info', { server });
-      setStatus('ok', `Connected to ${info.name}`);
-      if (info.guests === false && guestsAllowed) {
-        guestsAllowed = false;
-        setMode(mode);
-      }
-    } catch {
-      setStatus('bad', 'Cannot reach that server');
-    }
-  }, 400);
-
-  function setStatus(kind, text) {
-    statusEl.replaceChildren(h(`span.dot${kind ? '.' + kind : ''}`), text);
-  }
-
-  serverInput.addEventListener('input', check);
-
   const form = h(
     'form.auth-card.stack',
     {
@@ -95,8 +71,7 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
       onsubmit: async (e) => {
         e.preventDefault();
         errorEl.textContent = '';
-        const server = IS_WEB ? location.origin : normalizeServer(serverInput.value);
-        if (!server) return (errorEl.textContent = 'Enter the server address first');
+        const server = location.origin;
         submit.disabled = true;
         try {
           if (mode === 'guest') {
@@ -129,7 +104,6 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
       },
     },
     h('div', heading, subheading),
-    IS_WEB ? null : h('div.field', h('label', 'Server'), serverInput, statusEl),
     h('div.seg', segSignin, segRegister, segGuest),
     guestOnly,
     accountOnly[0],
@@ -147,14 +121,14 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
         'div.auth-hero',
         h('div.brand', h('div.brand-mark', { html: '<svg viewBox="0 0 24 24"><path d="M6 4.5v15l13-7.5z"/></svg>' }), 'WatchParty'),
         h('h1', 'Movie night,', h('br'), 'wherever you are.'),
-        h('p', 'Watch Netflix, YouTube, YouTube Music and your own videos together, perfectly in sync. Talk, chat and react like you’re on the same couch.'),
+        h('p', 'Watch your own videos, YouTube and YouTube Music together, perfectly in sync. Talk, chat and react like you’re on the same couch.'),
         h(
           'div.feature-pills',
           h('span.pill', icon('sync'), 'Frame-accurate sync'),
           h('span.pill', icon('mic'), 'Voice chat'),
           h('span.pill', icon('chat'), 'Live chat & reactions'),
           h('span.pill', icon('library'), 'Shared video library'),
-          h('span.pill', icon('film'), 'Netflix · YouTube · Music')
+          h('span.pill', icon('film'), 'YouTube · Music')
         )
       ),
       h('div.auth-panel', form)
@@ -162,19 +136,14 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
   );
 
   setMode(mode);
-  if (IS_WEB) {
-    api('/api/info', { server: location.origin })
-      .then((info) => {
-        if (info.guests === false) {
-          guestsAllowed = false;
-          setMode(mode);
-        }
-      })
-      .catch(() => {});
-    if (prefill.guestRoom) loadRoomInfo(location.origin, prefill.guestRoom);
-  } else {
-    if (serverInput.value) check();
-    if (prefill.guestRoom && serverInput.value) loadRoomInfo(normalizeServer(serverInput.value), prefill.guestRoom);
-  }
-  setTimeout(() => (mode === 'guest' ? guestName : !IS_WEB && !serverInput.value ? serverInput : username).focus(), 50);
+  api('/api/info', { server: location.origin })
+    .then((info) => {
+      if (info.guests === false) {
+        guestsAllowed = false;
+        setMode(mode);
+      }
+    })
+    .catch(() => {});
+  if (prefill.guestRoom) loadRoomInfo(location.origin, prefill.guestRoom);
+  setTimeout(() => (mode === 'guest' ? guestName : username).focus(), 50);
 }

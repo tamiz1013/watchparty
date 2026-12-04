@@ -1,5 +1,5 @@
-# WatchParty server: Node 22 + ffmpeg for converting uploads, plus the browser
-# version of the app (the desktop renderer, served as a website).
+# WatchParty server: Node 22 + ffmpeg for streaming and converting videos,
+# plus the website (web/).
 # Build from the repository root:  docker build -f server/Dockerfile .
 FROM node:22-bookworm-slim AS deps
 WORKDIR /app
@@ -21,7 +21,7 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY server/package.json ./
 COPY server/src ./src
-COPY desktop/src/renderer ./web
+COPY web ./web
 RUN mkdir -p /srv/watchparty/data /srv/watchparty/media /srv/watchparty/inbox && chown -R node:node /srv/watchparty
 USER node
 EXPOSE 4000

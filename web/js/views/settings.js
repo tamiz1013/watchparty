@@ -1,9 +1,10 @@
-import { api, session, IS_WEB, DOWNLOAD_URL } from '../api.js';
-import { h, icon, modal, toast, copyText, confirmDialog } from '../ui.js';
-import { updatesSection } from '../updates.js';
+import { api, session } from '../api.js';
+import { h, icon, modal, toast, copyText } from '../ui.js';
 
 export async function openSettings({ onSignOut, onProfileChange }) {
-  const info = (await window.desktop?.info?.()) || {};
+  // The address to give friends: the public one when the server has it.
+  const info = await api('/api/info').catch(() => ({}));
+  const address = info.publicUrl || session.server;
   const nameInput = h('input.input', { value: session.user?.displayName || '', maxlength: 32 });
 
   let inviteBox = null;
@@ -11,7 +12,7 @@ export async function openSettings({ onSignOut, onProfileChange }) {
     inviteBox = h('div.code-box', h('span', 'Loading…'));
     api('/api/auth/invite')
       .then(({ inviteCode }) => {
-        const message = inviteMessage(inviteCode);
+        const message = inviteMessage(inviteCode, address);
         inviteBox.replaceChildren(
           h('span', inviteCode),
           h('button.btn.sm', { type: 'button', onclick: () => copyText(inviteCode, 'Invite code copied') }, icon('copy'), 'Code'),
@@ -21,7 +22,6 @@ export async function openSettings({ onSignOut, onProfileChange }) {
       .catch(() => inviteBox.replaceChildren(h('span', 'Could not load the invite code')));
   }
 
-  const wv = info.widevine?.status;
   const isGuest = !!session.user?.isGuest;
   const body = h(
     'div',
@@ -56,41 +56,8 @@ export async function openSettings({ onSignOut, onProfileChange }) {
     isGuest ? null : h(
       'section',
       h('h4', 'Invite friends'),
-      h('div.code-box', h('span', session.server), h('button.btn.sm', { type: 'button', onclick: () => copyText(session.server, 'Server address copied') }, icon('copy'), 'Copy')),
+      h('div.code-box', h('span', address), h('button.btn.sm', { type: 'button', onclick: () => copyText(address, 'Address copied') }, icon('copy'), 'Copy')),
       inviteBox ? h('div', { style: { marginTop: '8px' } }, inviteBox) : h('p.hint', 'Ask the admin for the invite code to give to new friends.')
-    ),
-    IS_WEB
-      ? h('section', h('h4', 'Desktop app'), h('p.hint', { style: { marginTop: 0 } }, 'You are using WatchParty in the browser. Our Library and YouTube work here; Netflix needs the desktop app.'), h('a.btn', { href: DOWNLOAD_URL, target: '_blank', rel: 'noopener' }, icon('upload'), 'Get the desktop app'))
-      : h(
-      'section',
-      h('h4', 'Streaming accounts'),
-      h('p.hint', { style: { marginTop: 0 } }, 'Netflix and YouTube logins are stored only on this Mac, inside WatchParty.'),
-      h(
-        'button.btn.danger',
-        {
-          type: 'button',
-          onclick: async () => {
-            if (!(await confirmDialog({ title: 'Sign out of Netflix & YouTube?', description: 'This clears all streaming logins and cookies stored in WatchParty on this computer.', confirm: 'Sign out', danger: true }))) return;
-            await window.desktop?.clearStreamingData?.();
-            toast('Streaming logins cleared', 'success');
-          },
-        },
-        'Sign out of streaming sites'
-      )
-    ),
-    IS_WEB ? null : h('section', h('h4', 'Updates'), updatesSection()),
-    IS_WEB ? null : h(
-      'section',
-      h('h4', 'About'),
-      h(
-        'dl.kv',
-        h('dt', 'Version'),
-        h('dd', info.version || '—'),
-        h('dt', 'Engine'),
-        h('dd', `Electron ${info.electron || '?'} · Chrome ${info.chrome || '?'}`),
-        h('dt', 'Netflix DRM'),
-        h('dd', h(`span.tag.${wv === 'ready' ? 'ok' : wv === 'error' ? 'bad' : 'warn'}`, wv === 'ready' ? 'Widevine ready' : wv === 'error' ? 'Widevine error' : 'Not available'))
-      )
     )
   );
 
@@ -112,15 +79,11 @@ export async function openSettings({ onSignOut, onProfileChange }) {
   });
 }
 
-export function inviteMessage(inviteCode) {
+export function inviteMessage(inviteCode, address = session.server) {
   return [
     '🎬 Join our WatchParty!',
     '',
-    `Quickest: open ${session.server} in your browser (our videos + YouTube).`,
-    '',
-    `For Netflix too, get the app: ${DOWNLOAD_URL}`,
-    '   On Mac: drag it to Applications. First launch: right-click the app → Open.',
-    `   Server: ${session.server}`,
+    `Open ${address} in your browser (phone or computer, nothing to install).`,
     '',
     `Choose "Create account" and use the invite code: ${inviteCode}`,
     '',

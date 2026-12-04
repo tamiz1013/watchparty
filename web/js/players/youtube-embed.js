@@ -2,8 +2,8 @@ import { h } from '../ui.js';
 import { contentKey } from '../sources.js';
 
 /**
- * YouTube / YouTube Music in the browser version, through YouTube's official
- * embedded player (IFrame API). The desktop app uses the full sites instead.
+ * YouTube / YouTube Music through YouTube's official embedded player
+ * (IFrame API).
  *
  * Programmatic play/pause/seek happen all the time (that is how sync works),
  * so we remember what we asked for and only report state changes we did not

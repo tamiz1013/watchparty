@@ -1,15 +1,11 @@
 {
   "name": "watchparty-workspace",
   "private": true,
-  "description": "Shortcuts for running WatchParty locally. See README.md.",
+  "description": "Shortcuts for running WatchParty. See README.md.",
   "scripts": {
-    "setup": "npm --prefix server install && npm --prefix desktop install",
+    "setup": "npm --prefix server install",
     "server": "npm --prefix server run dev",
-    "app": "npm --prefix desktop start",
-    "app:friend": "npm --prefix desktop run start:friend",
     "test": "npm --prefix server test",
-    "dmg": "npm --prefix desktop run dist:mac",
-    "deploy": "bash deploy/deploy-home.sh",
-    "release": "bash scripts/release.sh"
+    "deploy": "bash deploy/deploy-home.sh"
   }
 }

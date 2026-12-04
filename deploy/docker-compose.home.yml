@@ -10,8 +10,8 @@
 #   http://<tailscale-ip>:4000    -> friends on your tailnet
 #   https://<PUBLIC_HOST>         -> anyone, through the optional "tunnel" service below
 #
-# Host networking lets the app see its own Wi-Fi/LAN address, so apps on the
-# same network upload straight to it instead of going out through the tunnel.
+# Host networking lets the server see its own Wi-Fi/LAN address: people on the
+# same Wi-Fi can open http://<lan-ip>:4000 and upload at full LAN speed.
 
 name: watchparty
 
