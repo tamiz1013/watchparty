@@ -8,6 +8,7 @@
 #   http://localhost:4000         -> what cloudflared points at (and the browser on the server itself)
 #   http://<lan-ip>:4000          -> anyone on the same Wi-Fi: uploads go at full LAN speed
 #   http://<tailscale-ip>:4000    -> friends on your tailnet
+#   https://<PUBLIC_HOST>         -> anyone, through the optional "tunnel" service below
 #
 # Host networking lets the app see its own Wi-Fi/LAN address, so apps on the
 # same network upload straight to it instead of going out through the tunnel.
@@ -26,6 +27,7 @@ services:
       SERVER_NAME: ${SERVER_NAME:-WatchParty}
       PORT: ${PORT:-4000}
       ALLOW_GUESTS: ${ALLOW_GUESTS:-true}
+      PUBLIC_URL: ${PUBLIC_URL:-}
       # An existing folder of videos on the server (e.g. downloads), shown in
       # the library and streamed in place. Uploads are saved into it too.
       SHARED_DIR: ${SHARED_PATH:+/srv/shared}
@@ -43,6 +45,27 @@ services:
       - ${DATA_PATH:-./data}:/srv/watchparty
       - ${SHARED_PATH:-./data/shared}:/srv/shared
     network_mode: host
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # A Cloudflare Tunnel of its own for the public address, so changing it never
+  # restarts the tunnel other sites on the server use. Enabled by
+  # COMPOSE_PROFILES=tunnel in .env; deploy-home.sh sets it up from PUBLIC_HOST.
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    container_name: watchparty-tunnel
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    volumes:
+      - ${DATA_PATH:-./data}/tunnel/config.yml:/etc/cloudflared/config.yml:ro
+    network_mode: host
+    depends_on: [app]
     logging:
       driver: json-file
       options:

@@ -34,6 +34,7 @@ app.get('/api/info', (req, res) => {
     registration: 'invite',
     guests: config.allowGuests,
     sharedFolder: !!config.sharedDir,
+    publicUrl: config.publicUrl || null,
     // Addresses on the server's own network: apps there upload at LAN speed.
     lanUrls: config.lanUrls,
   });

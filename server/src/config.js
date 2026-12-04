@@ -93,6 +93,9 @@ export const config = {
 
   // Guests: anyone with a room link can join that room with just a name.
   allowGuests: env.ALLOW_GUESTS !== 'false',
+  // The address friends outside your network use (e.g. https://watch.example.com).
+  // Invite links use it even when you yourself are connected over Wi-Fi.
+  publicUrl: (env.PUBLIC_URL || '').trim().replace(/\/+$/, ''),
   guestTokenTtl: '7d',
 
   // The browser version of the app (same files as the desktop renderer).

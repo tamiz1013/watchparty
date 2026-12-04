@@ -1,4 +1,4 @@
-import { clock, getSocket, request, session, IS_WEB, DOWNLOAD_URL } from '../api.js';
+import { api, clock, getSocket, request, session, IS_WEB, DOWNLOAD_URL } from '../api.js';
 import { h, icon, clear, avatar, toast, prompt, popupMenu, formatTime, clockTime, relDay, copyText } from '../ui.js';
 import { SITES, classify, canonicalUrl, cleanTitle, contentKey, sourceKey } from '../sources.js';
 import { SyncEngine } from '../sync.js';
@@ -612,13 +612,17 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
   }
 
   // ---------------------------------------------------------------- invite
+  // Links we hand out use the server's public address when it has one, so a
+  // link copied on the home Wi-Fi still works for friends elsewhere.
+  let shareServer = session.server;
+  api('/api/info').then((info) => { if (info?.publicUrl) shareServer = info.publicUrl; }).catch(() => {});
   function invite(anchor) {
-    const link = `watchparty://join?server=${encodeURIComponent(session.server)}&room=${encodeURIComponent(roomId)}`;
-    const guestLink = `${session.server}/join/${encodeURIComponent(roomId)}`;
+    const link = `watchparty://join?server=${encodeURIComponent(shareServer)}&room=${encodeURIComponent(roomId)}`;
+    const guestLink = `${shareServer}/join/${encodeURIComponent(roomId)}`;
     const items = [{ label: 'Copy guest link (browser, just a name)', icon: 'users', onClick: () => copyText(guestLink, 'Guest link copied — anyone with it can join this room') }];
     if (!me.isGuest) {
       items.push({ label: 'Copy room link (opens the app)', icon: 'link', onClick: () => copyText(link, 'Room link copied') });
-      items.push({ label: 'Copy server address', icon: 'copy', onClick: () => copyText(session.server, 'Server address copied') });
+      items.push({ label: 'Copy server address', icon: 'copy', onClick: () => copyText(shareServer, 'Server address copied') });
     }
     popupMenu(anchor, items);
   }

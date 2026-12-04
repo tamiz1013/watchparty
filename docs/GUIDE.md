@@ -50,9 +50,18 @@ npm run deploy
 
 This copies the code, creates secrets the first time, builds and starts the container, and prints the **invite code**. Run the same command again after any code change; your data and secrets are kept.
 
-### Step B: give it a public address (on the server, needs sudo)
+### Step B: give it a public address
 
-Pick a hostname on a domain you have in Cloudflare, e.g. `watch.example.com`.
+**Easiest, no sudo:** if the server's `cloudflared` is logged in (`~/.cloudflared/cert.pem`) and your domain's DNS already points at a Cloudflare tunnel in that account (for example one left over from an old site), add two lines to `deploy/home.env` and deploy again:
+
+```bash
+PUBLIC_HOST=watch.example.com   # the domain (www. is served too)
+TUNNEL=my-old-tunnel            # the tunnel that domain points at (cloudflared tunnel list)
+```
+
+The deploy fetches that tunnel's token into `deploy/.env` and runs it in a second container, `watchparty-tunnel`, which serves only this hostname. The tunnel your other sites use isn't touched or restarted. Invite links then use the public address, even when you copy them on the home Wi-Fi.
+
+**Or, through the server's main tunnel (needs sudo):** pick a hostname on a domain you have in Cloudflare, e.g. `watch.example.com`.
 
 1. Edit the tunnel config:
    ```bash
