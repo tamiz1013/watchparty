@@ -1,9 +1,9 @@
 {
   "name": "watchparty",
   "productName": "WatchParty",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
-  "description": "Watch Netflix, YouTube, YouTube Music and your own videos together \u2014 in sync, with chat and voice.",
+  "description": "Watch Netflix, YouTube, YouTube Music and your own videos together — in sync, with chat and voice.",
   "author": "WatchParty",
   "main": "src/main/main.js",
   "scripts": {
