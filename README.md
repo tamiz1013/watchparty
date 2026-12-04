@@ -22,11 +22,14 @@ Watch **your own video files, YouTube and YouTube Music** together with friends,
   - **Point it at a folder you already have** (`SHARED_PATH`, say a downloads folder). Everything in it shows up, sorted into show and season folders, and streams without being copied or converted.
   - **Plays on any device.** Each viewer gets the file as it is, repackaged on the fly, or converted live when the device can't play the original (for example x265 on an older phone). The **quality button** (Original / 1080p / 720p / 480p) helps on slow connections.
   - **Uploads** are resumable and survive Wi-Fi drops. They land in the server folder, inside the library folder you picked. Subtitles (`.srt`) next to a video are picked up.
+- **Series:** episodes are listed in order (S01E02 before S01E10). The player has previous / next buttons and an **Episodes** list, and the next episode starts by itself after a short countdown (in a room, for everyone).
+- **Watch on your own:** pick anything from the library to play without a room. It picks up where you stopped, and the home page shows **Continue watching** and **Recently added**. **Watch together** turns it into a room at the same spot.
+- **Add to Home Screen** on a phone for an app-like icon.
 - **YouTube / YouTube Music:** paste a link and it plays for everyone through YouTube's own player.
 - **Guests:** **Invite → Copy guest link** lets anyone join a room with just a name, no account.
 - **Voice, chat, reactions.** Voice needs an `https://` address (or `localhost`). Wear headphones so the movie doesn't echo.
 - **Sync:** whoever plays, pauses or seeks controls it for everyone, and the People tab shows who is in sync, behind or loading.
-- **Keyboard (library videos):** `Space` play/pause, `←/→` ±5s, `J/L` ±10s, `M` mute, `C` subtitles, `F` theater, `Enter` chat.
+- **Keyboard (library videos):** `Space` play/pause, `←/→` ±5s, `J/L` ±10s, `N/P` next/previous episode, `M` mute, `C` subtitles, `F` fullscreen, `Enter` chat.
 
 ## Put it on a server
 

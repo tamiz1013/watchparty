@@ -1,9 +1,11 @@
 import { h, icon, formatTime, popupMenu, toast, PLAY_MARK } from '../ui.js';
 import { api, mediaUrl } from '../api.js';
 import { MseStream, streamMime } from './mse.js';
+import { episodeLabel, saveProgress, progressOf } from '../episodes.js';
 
 const VOLUME_KEY = 'watchparty.volume';
 const QUALITY_KEY = 'watchparty.quality';
+const UP_NEXT_SECONDS = 10;
 const QUALITIES = [
   { value: 'auto', label: 'Original' },
   { value: 1080, label: '1080p' },
@@ -68,9 +70,11 @@ function parseVtt(text) {
 export class LocalPlayer {
   kind = 'local';
 
-  constructor(stage, { onUserAction, onFullscreen }) {
+  constructor(stage, { onUserAction, onFullscreen, onPick }) {
     this.stage = stage;
-    this.cb = { onUserAction, onFullscreen };
+    // onPick(media, { autoplay }): play another video of the playlist.
+    this.cb = { onUserAction, onFullscreen, onPick };
+    this.playlist = { list: [], index: -1, folderName: null };
     this.source = null;
     this.offset = 0; // live streams start part-way through the movie
     this.mode = 'direct';
@@ -87,13 +91,23 @@ export class LocalPlayer {
     this.bigPlay = h('div.big-play');
     this.ui = this.buildControls();
 
-    stage.append(this.video, this.loading, this.bigPlay, this.ui);
+    this.panel = h('div.ep-panel.hidden');
+    this.upNext = h('div.up-next.hidden');
+    stage.append(this.video, this.loading, this.bigPlay, this.ui, this.panel, this.upNext);
 
     const v = this.video;
     v.addEventListener('waiting', () => this.loading.classList.remove('hidden'));
     v.addEventListener('playing', () => this.loading.classList.add('hidden'));
     v.addEventListener('canplay', () => this.loading.classList.add('hidden'));
-    v.addEventListener('timeupdate', () => this.renderTime());
+    v.addEventListener('timeupdate', () => {
+      this.renderTime();
+      if (Date.now() - (this.savedAt || 0) > 5000) this.saveProgress();
+    });
+    v.addEventListener('pause', () => this.saveProgress());
+    v.addEventListener('ended', () => {
+      this.saveProgress();
+      this.startUpNext();
+    });
     v.addEventListener('progress', () => this.renderTime());
     v.addEventListener('durationchange', () => this.renderTime());
     v.addEventListener('play', () => this.renderPlayState());
@@ -127,6 +141,12 @@ export class LocalPlayer {
       navigator.mediaSession.setActionHandler('pause', () => this.userPause());
       navigator.mediaSession.setActionHandler('seekbackward', () => this.userSeek(v.currentTime - 10));
       navigator.mediaSession.setActionHandler('seekforward', () => this.userSeek(v.currentTime + 10));
+      try {
+        navigator.mediaSession.setActionHandler('previoustrack', () => this.pickOffset(-1));
+        navigator.mediaSession.setActionHandler('nexttrack', () => this.pickOffset(1));
+      } catch {
+        /* older browsers */
+      }
     }
 
     this.renderVolume();
@@ -144,6 +164,9 @@ export class LocalPlayer {
     e.back = h('button.btn.icon', { title: 'Back 10s (←)', onclick: () => this.userSeek(this.pos() - 10) }, icon('back'));
     e.fwd = h('button.btn.icon', { title: 'Forward 10s (→)', onclick: () => this.userSeek(this.pos() + 10) }, icon('forward'));
     e.time = h('span.time', '0:00 / 0:00');
+    e.prevBtn = h('button.btn.icon.hidden', { title: 'Previous episode (p)', onclick: () => this.pickOffset(-1) }, icon('skipPrev'));
+    e.nextBtn = h('button.btn.icon.hidden', { title: 'Next episode (n)', onclick: () => this.pickOffset(1) }, icon('skipNext'));
+    e.epBtn = h('button.btn.sm.ghost.ep-btn.hidden', { title: 'Episodes', onclick: () => this.togglePanel() }, icon('list'), h('span', 'Episodes'));
     e.title = h('div.now-title');
     e.muteBtn = h('button.btn.icon', { title: 'Mute (m)', onclick: () => (this.video.muted = !this.video.muted) });
     e.volume = h('input.volume', {
@@ -190,7 +213,7 @@ export class LocalPlayer {
     return h(
       'div.player-ui',
       e.seek,
-      h('div.controls', e.playBtn, e.back, e.fwd, e.time, e.title, e.qualityBtn, e.subsBtn, e.muteBtn, e.volume, e.fsBtn)
+      h('div.controls', e.prevBtn, e.playBtn, e.nextBtn, e.back, e.fwd, e.time, e.epBtn, e.title, e.qualityBtn, e.subsBtn, e.muteBtn, e.volume, e.fsBtn)
     );
   }
 
@@ -271,6 +294,9 @@ export class LocalPlayer {
     else if (k === 'm') this.video.muted = !this.video.muted;
     else if (k === 'c') this.toggleSubtitles();
     else if (k === 'f') this.cb.onFullscreen?.();
+    else if (k === 'n') this.pickOffset(1);
+    else if (k === 'p') this.pickOffset(-1);
+    else if (k === 'escape' && !this.panel.classList.contains('hidden')) this.togglePanel(false);
     else return false;
     return true;
   }
@@ -418,11 +444,100 @@ export class LocalPlayer {
     this.startAt(this.pos(), { play: !this.video.paused || this.wantPlay });
   }
 
+  // ---------------------------------------------------------------- episodes
+  saveProgress() {
+    this.savedAt = Date.now();
+    if (this.source && !this.restarting && this.video.readyState >= 1) saveProgress(this.source.mediaId, this.pos(), this.dur());
+  }
+
+  /** The videos around this one (same folder, episode order). */
+  setPlaylist(playlist) {
+    this.playlist = playlist || { list: [], index: -1 };
+    const { list, index } = this.playlist;
+    const many = list.length > 1;
+    this.el.prevBtn.classList.toggle('hidden', !many || index <= 0);
+    this.el.nextBtn.classList.toggle('hidden', !many || index >= list.length - 1);
+    this.el.epBtn.classList.toggle('hidden', !many);
+    const label = episodeLabel(list[index]?.title);
+    this.el.epBtn.querySelector('span').textContent = label || 'Episodes';
+    if (!this.panel.classList.contains('hidden')) this.renderPanel();
+  }
+
+  pickOffset(delta, { autoplay } = {}) {
+    const { list, index } = this.playlist;
+    const next = list[index + delta];
+    if (!next) return;
+    this.cb.onPick?.(next, { autoplay: autoplay ?? !this.video.paused });
+  }
+
+  togglePanel(force) {
+    const open = force ?? this.panel.classList.contains('hidden');
+    this.panel.classList.toggle('hidden', !open);
+    this.el.epBtn.classList.toggle('active', open);
+    if (open) this.renderPanel();
+  }
+
+  renderPanel() {
+    const { list, index, folderName } = this.playlist;
+    const rows = list.map((m, i) => {
+      const seen = progressOf(m.id);
+      const pct = seen?.d ? (seen.done ? 100 : Math.min(100, (seen.t / seen.d) * 100)) : 0;
+      return h(
+        `button.ep-row${i === index ? '.on' : ''}`,
+        { onclick: () => (this.togglePanel(false), i !== index && this.cb.onPick?.(m, { autoplay: true })) },
+        h('div.ep-thumb', { style: m.hasThumb ? { backgroundImage: `url("${mediaUrl(m.id, 'thumb')}")` } : {} }, i === index ? h('span.now', icon('play')) : null, pct ? h('div.watched', h('div', { style: { width: `${pct}%` } })) : null),
+        h('div.ep-text', h('small', episodeLabel(m.title) || `#${i + 1}`), h('b', m.title), h('span', [m.duration ? formatTime(m.duration) : '', seen?.done ? ' · Watched' : pct ? ` · ${formatTime(seen.d - seen.t)} left` : ''].join('')))
+      );
+    });
+    this.panel.replaceChildren(
+      h('div.ep-head', h('div', h('small', 'Episodes'), h('b', folderName || 'This folder')), h('button.btn.icon.sm.ghost', { title: 'Close (Esc)', onclick: () => this.togglePanel(false) }, icon('x'))),
+      h('div.ep-list', rows)
+    );
+    this.panel.querySelector('.ep-row.on')?.scrollIntoView({ block: 'center' });
+  }
+
+  /** At the end of an episode: show the next one and play it after a countdown. */
+  startUpNext() {
+    const { list, index } = this.playlist;
+    const next = list[index + 1];
+    if (!next || !this.cb.onPick) return;
+    this.cancelUpNext();
+    let left = UP_NEXT_SECONDS;
+    const count = h('b', String(left));
+    const go = () => {
+      this.cancelUpNext();
+      this.cb.onPick(next, { autoplay: true });
+    };
+    this.upNext.replaceChildren(
+      h('div.up-thumb', { style: next.hasThumb ? { backgroundImage: `url("${mediaUrl(next.id, 'thumb')}")` } : {} }),
+      h(
+        'div.up-text',
+        h('small', 'Next episode'),
+        h('b.up-title', next.title),
+        h('div.row', { style: { gap: '8px', marginTop: '10px' } }, h('button.btn.sm.primary', { onclick: go }, icon('play'), h('span', 'Play now'), h('span.dim', ' · '), count), h('button.btn.sm', { onclick: () => this.cancelUpNext() }, 'Cancel'))
+      )
+    );
+    this.upNext.classList.remove('hidden');
+    this.upNextTimer = setInterval(() => {
+      left -= 1;
+      count.textContent = String(left);
+      if (left <= 0) go();
+    }, 1000);
+  }
+
+  cancelUpNext() {
+    clearInterval(this.upNextTimer);
+    this.upNextTimer = null;
+    this.upNext.classList.add('hidden');
+  }
+
   async load(source) {
     if (this.source?.mediaId === source.mediaId) {
       this.source = source;
       return;
     }
+    this.saveProgress();
+    this.cancelUpNext();
     this.source = source;
     const v = this.video;
     v.replaceChildren();
@@ -471,6 +586,8 @@ export class LocalPlayer {
   setVolumeScale() {}
 
   destroy() {
+    this.saveProgress();
+    this.cancelUpNext();
     this.loadSeq = (this.loadSeq || 0) + 1;
     this.mse?.destroy();
     this.mse = null;
@@ -479,7 +596,7 @@ export class LocalPlayer {
     this.video.load();
     this.stage.removeEventListener('mousemove', this.onMove);
     clearTimeout(this.idleTimer);
-    for (const el of [this.video, this.loading, this.bigPlay, this.ui]) el.remove();
+    for (const el of [this.video, this.loading, this.bigPlay, this.ui, this.panel, this.upNext]) el.remove();
     this.stage.classList.remove('idle', 'show-ui');
   }
 }

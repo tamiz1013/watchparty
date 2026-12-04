@@ -1822,6 +1822,376 @@ body.platform-web .drag-region {
   color: #4ade80;
 }
 
+/* ---------------------------------------------------------- logo */
+a.brand {
+  color: var(--text);
+  text-decoration: none;
+  flex: none;
+}
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: none;
+  box-shadow: 0 6px 20px rgba(139, 109, 255, 0.35);
+  display: block;
+  flex: none;
+}
+.brand-mark svg {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  display: block;
+}
+.brand.compact {
+  font-size: 15px;
+  gap: 8px;
+}
+.brand.compact .brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+.topbar .brand.compact + .title::before {
+  content: '';
+  width: 1px;
+  height: 20px;
+  background: var(--line-strong);
+  margin-right: 2px;
+}
+
+/* ---------------------------------------------------------- progress + badges */
+.watched {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.22);
+}
+.watched > div {
+  height: 100%;
+  background: #ff4d8d;
+}
+.ep-badge {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  font: 700 11px var(--font);
+  letter-spacing: 0.02em;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  padding: 3px 7px;
+  border-radius: 6px;
+}
+.folder-card .folder-icon.cover {
+  width: 78px;
+  height: 44px;
+  background: #000 center / cover no-repeat;
+  color: #fff;
+  position: relative;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.folder-card .folder-icon.cover svg {
+  width: 18px;
+  height: 18px;
+  padding: 3px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #eab308;
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+}
+
+/* ---------------------------------------------------------- player: episodes */
+.controls .ep-btn {
+  color: #fff;
+  gap: 6px;
+  margin-left: 6px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.1);
+}
+.controls .ep-btn.active,
+.controls .ep-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+.controls .ep-btn svg {
+  width: 16px;
+  height: 16px;
+}
+.ep-panel {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 84px;
+  width: min(380px, calc(100% - 24px));
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  background: rgba(14, 14, 22, 0.94);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  animation: fadeIn 0.15s ease-out;
+}
+.ep-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 12px 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.ep-head small,
+.up-text small {
+  display: block;
+  color: var(--text-3);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+}
+.ep-head b {
+  font-size: 15px;
+}
+.ep-list {
+  overflow-y: auto;
+  padding: 6px;
+}
+.ep-row {
+  width: 100%;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.ep-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.ep-row.on {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(124, 92, 255, 0.5);
+}
+.ep-thumb {
+  width: 112px;
+  aspect-ratio: 16 / 9;
+  flex: none;
+  border-radius: 7px;
+  background: #000 center / cover no-repeat;
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.ep-thumb .now {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgba(124, 92, 255, 0.92);
+  display: grid;
+  place-items: center;
+}
+.ep-thumb .now svg {
+  width: 14px;
+  height: 14px;
+  color: #fff;
+}
+.ep-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ep-text small {
+  color: var(--accent-2);
+  font-weight: 700;
+  font-size: 11.5px;
+}
+.ep-text b {
+  font-size: 13.5px;
+  font-weight: 600;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ep-text span {
+  color: var(--text-3);
+  font-size: 12px;
+}
+.up-next {
+  position: absolute;
+  right: 20px;
+  bottom: 90px;
+  z-index: 7;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 12px;
+  width: min(460px, calc(100% - 40px));
+  background: rgba(14, 14, 22, 0.94);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  animation: fadeIn 0.2s ease-out;
+}
+.up-thumb {
+  width: 150px;
+  aspect-ratio: 16 / 9;
+  flex: none;
+  border-radius: 8px;
+  background: #000 center / cover no-repeat;
+}
+.up-text {
+  min-width: 0;
+}
+.up-title {
+  display: block;
+  margin-top: 3px;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------- solo watching */
+.watch-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: #000;
+}
+.watch-stage .stage {
+  flex: 1;
+}
+
+/* ---------------------------------------------------------- lobby shelves */
+.section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 34px 0 14px;
+}
+.section-head h2 {
+  margin: 0;
+  font-size: 19px;
+  letter-spacing: -0.01em;
+}
+.section-head .muted {
+  font-size: 13px;
+}
+.section-head .grow {
+  flex: 1;
+}
+.shelf {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 240px;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.shelf::-webkit-scrollbar {
+  height: 6px;
+}
+.shelf::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 3px;
+}
+.shelf-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  scroll-snap-align: start;
+  min-width: 0;
+}
+.shelf-card .thumb {
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  background: var(--bg-elev-2) center / cover no-repeat;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  transition: transform 0.15s, border-color 0.15s;
+}
+.shelf-card:hover .thumb {
+  transform: translateY(-3px);
+  border-color: var(--line-strong);
+}
+.shelf-card .play-chip {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(124, 92, 255, 0.92);
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity 0.15s, transform 0.15s;
+}
+.shelf-card .play-chip svg {
+  width: 18px;
+  height: 18px;
+  color: #fff;
+  margin-left: 2px;
+}
+.shelf-card:hover .play-chip,
+.shelf-card:focus-visible .play-chip {
+  opacity: 1;
+  transform: none;
+}
+.shelf-card .dur {
+  position: absolute;
+  right: 8px;
+  bottom: 9px;
+  font: 600 11px var(--mono);
+  background: rgba(0, 0, 0, 0.75);
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+.shelf-card b {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shelf-card small {
+  color: var(--text-3);
+  font-size: 12px;
+  margin-top: -3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lobby-head + .shelf-wrap:empty + .section-head {
+  margin-top: 8px;
+}
+
 /* ---------------------------------------------------------- phones */
 @media (max-width: 760px) {
   html,
@@ -1931,6 +2301,51 @@ body.platform-web .drag-region {
   }
   .controls .volume {
     display: none;
+  }
+  /* Episodes and skip buttons beat ±10s on a small screen. */
+  .controls .btn[title^='Back 10s'],
+  .controls .btn[title^='Forward 10s'] {
+    display: none;
+  }
+  .controls .ep-btn span {
+    display: none;
+  }
+  .controls .ep-btn {
+    margin-left: 2px;
+    padding: 0 8px;
+  }
+  .ep-panel {
+    top: 6px;
+    right: 6px;
+    bottom: 64px;
+    width: calc(100% - 12px);
+  }
+  .ep-thumb {
+    width: 88px;
+  }
+  .up-next {
+    right: 8px;
+    left: 8px;
+    bottom: 62px;
+    width: auto;
+    padding: 8px;
+    gap: 10px;
+  }
+  .up-thumb {
+    width: 96px;
+  }
+  .brand.compact .brand-name,
+  .topbar .brand.compact + .title::before {
+    display: none;
+  }
+  .head-actions .btn {
+    flex: 1;
+  }
+  .shelf {
+    grid-auto-columns: 72%;
+  }
+  .section-head {
+    margin-top: 26px;
   }
   .drawer {
     width: 100vw;

@@ -1,8 +1,9 @@
-import { api, getSocket, request, session } from '../api.js';
-import { h, icon, clear, avatar, toast, prompt, popupMenu, confirmDialog } from '../ui.js';
+import { api, getSocket, request, session, mediaUrl } from '../api.js';
+import { h, icon, clear, avatar, toast, prompt, popupMenu, confirmDialog, brand, formatTime } from '../ui.js';
+import { loadLibrary, allProgress, sortMedia, episodeLabel } from '../episodes.js';
 import { openLibrary } from '../library.js';
 
-export function renderLobby(root, { onEnterRoom, onSettings }) {
+export function renderLobby(root, { onEnterRoom, onWatch, onSettings }) {
   const grid = h('div.room-grid');
   const connEl = h('span.conn', h('span.dot'), 'Connecting…');
   let rooms = [];
@@ -61,14 +62,16 @@ export function renderLobby(root, { onEnterRoom, onSettings }) {
     clear(grid, cards, isGuest ? null : h('div.room-card.new', { onclick: createRoom }, icon('plus'), h('b', 'New room')));
   }
 
+  const continueShelf = h('div.shelf-wrap');
+  const recentShelf = h('div.shelf-wrap');
   const view = h(
     'div.shell',
     h(
       'div.topbar',
-      h('div.brand', h('div.brand-mark', { html: '<svg viewBox="0 0 24 24"><path d="M6 4.5v15l13-7.5z"/></svg>' }), 'WatchParty'),
+      brand(),
       h('div.spacer'),
       connEl,
-      h('button.btn.sm', { onclick: () => openLibrary() }, icon('library'), 'Our Library'),
+      h('button.btn.sm', { onclick: () => browse() }, icon('library'), h('span', 'Our Library')),
       h('button.btn.icon.sm.ghost', { title: 'Settings', onclick: onSettings }, icon('settings')),
       avatar(session.user)
     ),
@@ -77,9 +80,12 @@ export function renderLobby(root, { onEnterRoom, onSettings }) {
       h(
         'div.lobby-head',
         h('div', h('h1', `Hey ${session.user?.displayName || ''} 👋`), h('div.muted', isGuest ? 'You’re a guest in this room. Jump back in any time.' : 'Pick a room to join your friends, or start a new one.')),
-        isGuest ? null : h('button.btn.primary.lg', { onclick: createRoom }, icon('plus'), 'New room')
+        h('div.row.head-actions', { style: { gap: '10px' } }, h('button.btn.lg', { onclick: () => browse() }, icon('library'), 'Browse library'), isGuest ? null : h('button.btn.primary.lg', { onclick: createRoom }, icon('plus'), 'New room'))
       ),
+      continueShelf,
+      h('div.section-head', h('h2', 'Rooms'), h('span.muted', 'Watch together, in sync, with chat and voice')),
       grid,
+      recentShelf,
       h(
         'div.howto',
         h('div.card', h('div.logo.youtube', { style: { width: '36px', height: '36px', borderRadius: '10px', display: 'grid', placeItems: 'center' } }, icon('play')), h('h4', 'YouTube & Music'), h('p', 'Paste a YouTube or YouTube Music link and it plays for everyone. Whoever presses play, pause or seeks controls it for everyone.')),
@@ -90,6 +96,72 @@ export function renderLobby(root, { onEnterRoom, onSettings }) {
   );
   root.replaceChildren(view);
   render();
+
+  // ---------------------------------------------------------------- shelves
+  function browse() {
+    openLibrary({ onPlay: (m) => onWatch(m.id), playLabel: 'Play' });
+  }
+
+  function shelfCard(m, { note, pct } = {}) {
+    const ep = episodeLabel(m.title);
+    return h(
+      'button.shelf-card',
+      { title: m.title, onclick: () => onWatch(m.id) },
+      h(
+        'div.thumb',
+        { style: m.hasThumb ? { backgroundImage: `url("${mediaUrl(m.id, 'thumb')}")` } : {} },
+        h('span.play-chip', icon('play')),
+        ep ? h('span.ep-badge', ep) : null,
+        m.duration ? h('span.dur', formatTime(m.duration)) : null,
+        pct ? h('div.watched', h('div', { style: { width: `${pct}%` } })) : null
+      ),
+      h('b', m.title),
+      note ? h('small', note) : null
+    );
+  }
+
+  function shelf(title, sub, cards, action) {
+    return [h('div.section-head', h('h2', title), sub ? h('span.muted', sub) : null, h('div.grow'), action || null), h('div.shelf', cards)];
+  }
+
+  async function renderShelves() {
+    let lib;
+    try {
+      lib = await loadLibrary({ fresh: true });
+    } catch {
+      return;
+    }
+    const ready = lib.items.filter((m) => m.status === 'ready');
+    const byId = new Map(ready.map((m) => [m.id, m]));
+    const folderName = (id) => lib.folders.find((f) => f.id === id)?.name;
+    const progress = allProgress();
+    const recent = Object.entries(progress)
+      .filter(([id]) => byId.has(id))
+      .sort((a, b) => b[1].at - a[1].at);
+
+    // Continue watching: what you stopped half-way, or the episode after one you finished.
+    const seen = new Set();
+    const cont = [];
+    for (const [id, p] of recent) {
+      const m = byId.get(id);
+      const key = m.folderId || m.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!p.done) {
+        cont.push(shelfCard(m, { pct: Math.min(100, (p.t / p.d) * 100), note: `${formatTime(p.d - p.t)} left${m.folderId ? ` · ${folderName(m.folderId) || ''}` : ''}` }));
+      } else if (m.folderId) {
+        const list = sortMedia(ready.filter((x) => x.folderId === m.folderId));
+        const next = list[list.findIndex((x) => x.id === m.id) + 1];
+        if (next && !progress[next.id]?.done) cont.push(shelfCard(next, { note: `Next episode · ${folderName(m.folderId) || ''}` }));
+      }
+      if (cont.length >= 12) break;
+    }
+    clear(continueShelf, cont.length ? shelf('Continue watching', null, cont) : null);
+
+    const latest = [...ready].sort((a, b) => b.createdAt - a.createdAt).slice(0, 14);
+    clear(recentShelf, latest.length ? shelf('Recently added', `${ready.length} videos in the library`, latest.map((m) => shelfCard(m, { note: m.folderId ? folderName(m.folderId) : m.duration ? formatTime(m.duration) : '' })), h('button.btn.sm', { onclick: () => browse() }, 'See all')) : null);
+  }
+  renderShelves();
 
   const socket = getSocket();
   const onList = (list) => {

@@ -78,7 +78,7 @@ if (hasWeb) {
   app.use(express.static(config.webDir, { index: false, maxAge: 0 }));
   // Deep paths (/join/<room>) need a base so relative asset URLs still resolve.
   const page = () => fs.readFileSync(webIndex, 'utf8').replace('<head>', '<head>\n    <base href="/" />');
-  app.get(['/', '/join/:roomId', '/room/:roomId'], (req, res) => res.type('html').set('Cache-Control', 'no-cache').send(page()));
+  app.get(['/', '/join/:roomId', '/room/:roomId', '/watch/:mediaId'], (req, res) => res.type('html').set('Cache-Control', 'no-cache').send(page()));
 } else {
   app.get('/', (req, res) => res.type('text').send(`${config.serverName} server is running. The website files (web/) were not found.`));
 }

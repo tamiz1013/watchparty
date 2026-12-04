@@ -3,6 +3,7 @@ import { toast } from './ui.js';
 import { renderAuth } from './views/auth.js';
 import { renderLobby } from './views/lobby.js';
 import { renderRoom } from './views/room.js';
+import { renderWatch } from './views/watch.js';
 import { openSettings } from './views/settings.js';
 
 const root = document.getElementById('view');
@@ -10,6 +11,7 @@ document.body.classList.add('platform-web');
 
 let teardown = null;
 let pendingRoom = null;
+let pendingWatch = null;
 
 async function show(render) {
   const prev = teardown;
@@ -37,7 +39,7 @@ function signOut() {
 }
 
 function showAuth(prefill) {
-  setPath(prefill?.guestRoom ? `/join/${prefill.guestRoom}` : '/');
+  setPath(prefill?.guestRoom ? `/join/${prefill.guestRoom}` : '/', { replace: true });
   show(() =>
     renderAuth(root, {
       prefill,
@@ -49,20 +51,55 @@ function showAuth(prefill) {
   );
 }
 
-/** Keep the address bar meaningful (and shareable). */
-function setPath(path) {
-  if (location.pathname !== path) history.replaceState(null, '', path);
+/** Keep the address bar meaningful (and shareable); Back goes to the previous page. */
+function setPath(path, { replace = false } = {}) {
+  if (location.pathname === path) return;
+  if (replace) history.replaceState(null, '', path);
+  else history.pushState(null, '', path);
 }
 
-function showLobby() {
-  setPath('/');
-  show(() => renderLobby(root, { onEnterRoom: showRoom, onSettings: settings }));
+function showLobby(opts) {
+  setPath('/', opts);
+  show(() => renderLobby(root, { onEnterRoom: (id) => showRoom(id), onWatch: (id) => showWatch(id), onSettings: settings }));
 }
 
-function showRoom(roomId) {
-  setPath(`/room/${roomId}`);
-  show(() => renderRoom(root, { roomId, onLeave: showLobby, onSettings: settings }));
+function showRoom(roomId, { replace, startWith } = {}) {
+  setPath(`/room/${roomId}`, { replace });
+  show(() => renderRoom(root, { roomId, startWith, onLeave: () => showLobby(), onSettings: settings }));
 }
+
+function showWatch(mediaId, { replace } = {}) {
+  setPath(`/watch/${mediaId}`, { replace });
+  show(() =>
+    renderWatch(root, {
+      mediaId,
+      onHome: () => showLobby(),
+      onSettings: settings,
+      onWatch: (id) => setPath(`/watch/${id}`, { replace: true }),
+      onWatchTogether: watchTogether,
+    })
+  );
+}
+
+/** From solo to a room: make one with this video, where you were. */
+async function watchTogether(item, position) {
+  try {
+    const { item: room } = await api('/api/rooms', { method: 'POST', body: { name: item.title.slice(0, 60) } });
+    showRoom(room.id, { startWith: { kind: 'library', mediaId: item.id, title: item.title, position } });
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+/** Show whatever the address bar points at (used for Back / Forward). */
+function route() {
+  if (!session.token) return;
+  const m = location.pathname.match(/^\/(room|join|watch)\/([\w-]+)/);
+  if (!m) return showLobby({ replace: true });
+  if (m[1] === 'watch') return showWatch(m[2], { replace: true });
+  showRoom(m[2], { replace: true });
+}
+window.addEventListener('popstate', route);
 
 async function start() {
   if (!session.server || !session.token) return showAuth(pendingRoom ? { guestRoom: pendingRoom } : undefined);
@@ -84,10 +121,15 @@ async function start() {
   if (pendingRoom) {
     const id = pendingRoom;
     pendingRoom = null;
-    return showRoom(id);
+    return showRoom(id, { replace: true });
   }
-  if (session.user?.isGuest && session.user.guestRoom) return showRoom(session.user.guestRoom);
-  showLobby();
+  if (pendingWatch) {
+    const id = pendingWatch;
+    pendingWatch = null;
+    return showWatch(id, { replace: true });
+  }
+  if (session.user?.isGuest && session.user.guestRoom) return showRoom(session.user.guestRoom, { replace: true });
+  showLobby({ replace: true });
 }
 
 function signOutQuiet() {
@@ -106,7 +148,8 @@ window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', (e) => e.preventDefault());
 
 session.load();
-// /join/<room> (guest link) or /room/<room> (after a refresh)
-const m = location.pathname.match(/^\/(join|room)\/([\w-]+)/);
-if (m) pendingRoom = m[2];
+// /join/<room> (guest link), /room/<room> or /watch/<video> (after a refresh)
+const m = location.pathname.match(/^\/(join|room|watch)\/([\w-]+)/);
+if (m?.[1] === 'watch') pendingWatch = m[2];
+else if (m) pendingRoom = m[2];
 start();

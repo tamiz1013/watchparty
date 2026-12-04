@@ -1,13 +1,17 @@
 import { api, getSocket, mediaUrl, session } from './api.js';
 import { uploader } from './uploader.js';
 import { h, icon, clear, toast, formatTime, formatBytes, popupMenu, prompt, confirmDialog, debounce, modal, PLAY_MARK } from './ui.js';
+import { sortMedia, compareNames, progressOf, episodeLabel, invalidateLibrary } from './episodes.js';
 
 const VIDEO_ACCEPT = 'video/*,.mkv,.avi,.wmv,.flv,.ts,.m2ts,.mpg,.mpeg,.m4v,.webm,.mov,.mp4';
 
 let openDrawer = null;
 
-/** Our shared library: everyone's uploads, ready to watch together. */
-export function openLibrary({ onPlay } = {}) {
+/**
+ * Our shared library. `onPlay(media)` is what the play buttons do: watch
+ * together in a room, or play it yourself (`playLabel` names it).
+ */
+export function openLibrary({ onPlay, playLabel = 'Watch together' } = {}) {
   if (openDrawer) return openDrawer;
   let items = [];
   let folders = [];
@@ -15,7 +19,7 @@ export function openLibrary({ onPlay } = {}) {
   let query = '';
   const isMember = !session.user?.isGuest;
   const folderById = (id) => folders.find((f) => f.id === id);
-  const childFolders = (id) => folders.filter((f) => (f.parentId || null) === id);
+  const childFolders = (id) => folders.filter((f) => (f.parentId || null) === id).sort((a, b) => compareNames(a.name, b.name));
   const pathTo = (id) => {
     const out = [];
     for (let f = folderById(id), i = 0; f && i < 30; f = folderById(f.parentId), i++) out.unshift(f);
@@ -117,8 +121,12 @@ export function openLibrary({ onPlay } = {}) {
   function card(m) {
     const thumb = h('div.thumb', { style: m.hasThumb ? { backgroundImage: `url("${mediaUrl(m.id, 'thumb')}")` } : {} });
     if (m.status === 'ready') {
-      if (onPlay) thumb.append(h('button.play', { title: 'Watch together', html: PLAY_MARK, onclick: () => play(m) }));
+      if (onPlay) thumb.append(h('button.play', { title: playLabel, html: PLAY_MARK, onclick: () => play(m) }));
       if (m.duration) thumb.append(h('span.dur', formatTime(m.duration)));
+      const seen = progressOf(m.id);
+      if (seen?.d) thumb.append(h('div.watched', h('div', { style: { width: `${seen.done ? 100 : Math.min(100, (seen.t / seen.d) * 100)}%` } })));
+      const ep = episodeLabel(m.title);
+      if (ep) thumb.append(h('span.ep-badge', ep));
     } else if (m.status === 'failed') {
       thumb.append(h('div.processing', h('span.tag.bad', 'Failed'), h('span', { style: { padding: '0 12px', textAlign: 'center' } }, (m.error || '').slice(0, 120))));
     } else {
@@ -142,7 +150,7 @@ export function openLibrary({ onPlay } = {}) {
         h('div.s', m.uploader ? `by ${m.uploader.displayName}` : m.shared ? 'On the server' : 'Imported', meta && h('span', '·'), meta, m.height >= 2000 && h('span.tag.src', '4K'), m.hasSubtitles && h('span.tag', 'CC')),
         h(
           'div.actions',
-          m.status === 'ready' && onPlay ? h('button.btn.sm.primary', { onclick: () => play(m) }, icon('play'), 'Watch together') : null,
+          m.status === 'ready' && onPlay ? h('button.btn.sm.primary', { onclick: () => play(m) }, icon('play'), playLabel) : null,
           h('div.grow'),
           menu.length ? h('button.btn.sm.icon.ghost', { title: 'More', onclick: (e) => popupMenu(e.currentTarget, menu) }, icon('more')) : null
         )
@@ -152,6 +160,8 @@ export function openLibrary({ onPlay } = {}) {
 
   function folderCard(f) {
     const n = countIn(f.id);
+    // The first episode's picture as the folder's cover.
+    const first = sortMedia(items.filter((m) => m.folderId === f.id && m.hasThumb))[0];
     const subs = childFolders(f.id).length;
     return h(
       'div.folder-card',
@@ -168,7 +178,7 @@ export function openLibrary({ onPlay } = {}) {
           setFolder(id, f.id);
         },
       },
-      h('div.folder-icon', icon('folder')),
+      first ? h('div.folder-icon.cover', { style: { backgroundImage: `url("${mediaUrl(first.id, 'thumb')}")` } }, icon('folder')) : h('div.folder-icon', icon('folder')),
       h('div.info', h('div.t', { title: f.name }, f.name), h('div.s', [n ? `${n} video${n > 1 ? 's' : ''}` : 'Empty', subs ? ` · ${subs} folder${subs > 1 ? 's' : ''}` : ''].join(''))),
       isMember
         ? h(
@@ -216,8 +226,8 @@ export function openLibrary({ onPlay } = {}) {
     if (folderId && !folderById(folderId)) folderId = null;
     renderCrumbs();
     // Searching looks through every folder; otherwise show this folder only.
-    const shown = query ? items.filter((m) => m.title.toLowerCase().includes(query)) : items.filter((m) => (m.folderId || null) === folderId);
-    const subFolders = query ? folders.filter((f) => f.name.toLowerCase().includes(query)) : childFolders(folderId);
+    const shown = sortMedia(query ? items.filter((m) => m.title.toLowerCase().includes(query)) : items.filter((m) => (m.folderId || null) === folderId));
+    const subFolders = query ? folders.filter((f) => f.name.toLowerCase().includes(query)).sort((a, b) => compareNames(a.name, b.name)) : childFolders(folderId);
     countEl.textContent = String(items.length);
     if (!items.length && !folders.length) {
       clear(
@@ -430,12 +440,14 @@ export function openLibrary({ onPlay } = {}) {
   const socket = getSocket();
   const onUpdated = (m) => {
     if (!m) return;
+    invalidateLibrary();
     const i = items.findIndex((x) => x.id === m.id);
     if (i >= 0) items[i] = m;
     else items.unshift(m);
     render();
   };
   const onDeleted = ({ id }) => {
+    invalidateLibrary();
     items = items.filter((m) => m.id !== id);
     render();
   };

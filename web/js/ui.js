@@ -83,6 +83,9 @@ const ICONS = {
   home: '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
   film: '<rect x="2" y="2" width="20" height="20" rx="2.18"/><path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5"/>',
   music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  skipPrev: '<path d="M19 20L9 12l10-8z" fill="currentColor" stroke="none"/><path d="M5 19V5"/>',
+  skipNext: '<path d="M5 4l10 8-10 8z" fill="currentColor" stroke="none"/><path d="M19 5v14"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
   folderPlus: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6M9 14h6"/>',
   move: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M10 14h6M13 11l3 3-3 3"/>',
@@ -95,6 +98,19 @@ export function icon(name, cls = '') {
   span.style.display = 'contents';
   span.innerHTML = `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
   return span.firstChild;
+}
+
+/** The WatchParty mark: two play buttons in step, watching together. */
+export const LOGO_SVG = '<svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="wp-logo-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b6dff"/><stop offset="1" stop-color="#ff4d8d"/></linearGradient></defs><rect width="64" height="64" rx="17" fill="url(#wp-logo-g)"/><path d="M17 21.2v21.6a2.2 2.2 0 0 0 3.4 1.9l17.2-10.8a2.2 2.2 0 0 0 0-3.8L20.4 19.3a2.2 2.2 0 0 0-3.4 1.9z" fill="#fff" opacity=".42"/><path d="M27 19.2v25.6a2.4 2.4 0 0 0 3.7 2l20.4-12.8a2.4 2.4 0 0 0 0-4L30.7 17.2a2.4 2.4 0 0 0-3.7 2z" fill="#fff"/></svg>';
+
+/** Logo + name for top bars. `onClick` makes it a link home. */
+export function brand({ compact = false, onClick } = {}) {
+  return h(
+    'a.brand' + (compact ? '.compact' : ''),
+    { href: '/', title: 'WatchParty home', onclick: (e) => (e.preventDefault(), onClick?.()) },
+    h('span.brand-mark', { html: LOGO_SVG }),
+    h('span.brand-name', 'WatchParty')
+  );
 }
 
 export const PLAY_MARK = '<svg viewBox="0 0 24 24"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z"/></svg>';

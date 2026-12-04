@@ -1,5 +1,5 @@
 import { api, session } from '../api.js';
-import { h, icon } from '../ui.js';
+import { h, icon, brand } from '../ui.js';
 
 export function renderAuth(root, { onSignedIn, prefill = {} }) {
   let mode = prefill.guestRoom ? 'guest' : prefill.inviteCode ? 'register' : 'signin';
@@ -119,7 +119,7 @@ export function renderAuth(root, { onSignedIn, prefill = {} }) {
       'div.auth',
       h(
         'div.auth-hero',
-        h('div.brand', h('div.brand-mark', { html: '<svg viewBox="0 0 24 24"><path d="M6 4.5v15l13-7.5z"/></svg>' }), 'WatchParty'),
+        brand(),
         h('h1', 'Movie night,', h('br'), 'wherever you are.'),
         h('p', 'Watch your own videos, YouTube and YouTube Music together, perfectly in sync. Talk, chat and react like you’re on the same couch.'),
         h(

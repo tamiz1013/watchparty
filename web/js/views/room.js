@@ -1,16 +1,17 @@
 import { api, clock, getSocket, request, session } from '../api.js';
-import { h, icon, clear, avatar, toast, prompt, popupMenu, formatTime, clockTime, relDay, copyText } from '../ui.js';
+import { h, icon, clear, avatar, toast, prompt, popupMenu, formatTime, clockTime, relDay, copyText, brand } from '../ui.js';
 import { SITES, classify, canonicalUrl, sourceKey } from '../sources.js';
 import { SyncEngine } from '../sync.js';
 import { LocalPlayer } from '../players/local.js';
 import { YouTubeEmbedPlayer, youtubeId } from '../players/youtube-embed.js';
 import { Voice } from '../voice.js';
 import { openLibrary } from '../library.js';
+import { playlistFor } from '../episodes.js';
 
 const REACTIONS = ['😂', '❤️', '😮', '😱', '👏', '🔥', '😢', '🍿'];
 const SIDEBAR_KEY = 'watchparty.sidebar';
 
-export async function renderRoom(root, { roomId, onLeave, onSettings }) {
+export async function renderRoom(root, { roomId, onLeave, onSettings, startWith }) {
   const socket = getSocket();
   const me = session.user;
   const cleanups = [];
@@ -84,6 +85,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
   const topbar = h(
     'div.topbar',
     h('button.btn.icon.sm.ghost', { title: 'Back to rooms', onclick: () => leave() }, icon('back')),
+    brand({ compact: true, onClick: () => leave() }),
     h('div.title', h('span.room-name', '…'), titleSub),
     h('div.spacer'),
     connEl,
@@ -125,6 +127,8 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
       localPlayer = new LocalPlayer(stage, {
         onUserAction: (a) => sync.userAction(a),
         onFullscreen: () => setTheater(!theater),
+        // Previous / next / picked episode: switch for the whole room.
+        onPick: (m, { autoplay }) => load({ kind: 'library', mediaId: m.id, title: m.title, autoplay }),
       });
       stage.append(overlay, unblock, theaterExit); // keep overlay on top
     }
@@ -180,6 +184,9 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
       // Start the stream where the room is, not at 0 (matters for live streams).
       p.load({ ...source, position: sync.state?.source ? Math.max(0, sync.expected()) : 0 });
       sync.setPlayer(p);
+      playlistFor(source.mediaId)
+        .then((pl) => localPlayer === p && p.source?.mediaId === source.mediaId && p.setPlaylist(pl))
+        .catch(() => {});
     } else {
       if ((source.kind === 'youtube' || source.kind === 'ytmusic') && youtubeId(source.url)) {
         const p = ensureEmbed();
@@ -624,6 +631,11 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
     toast(err.message, 'error');
     leave();
     return () => {};
+  }
+  // Came from watching alone: bring the video along, paused where you were.
+  if (startWith && !sync.state?.source) {
+    await load(startWith);
+    toast('Room ready — press Invite to bring your friends, then play', 'success', 6000);
   }
   return () => {
     if (!left) {
