@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' file:; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: http: https:; media-src 'self' file: blob: http: https:; connect-src http: https: ws: wss:; font-src 'self' file: data:; frame-src 'none'; object-src 'none'"
+    />
+    <title>WatchParty</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <div class="drag-region"></div>
+      <main id="view"></main>
+    </div>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <div id="modal-root"></div>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

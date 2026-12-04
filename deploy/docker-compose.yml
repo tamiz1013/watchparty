@@ -1,0 +1,104 @@
+# WatchParty stack for an Ubuntu server.
+#
+#   app       sync + chat + voice signalling + shared library (Node, ffmpeg)
+#   caddy     HTTPS reverse proxy with automatic Let's Encrypt certificates
+#   coturn    TURN relay so voice works behind strict NAT / mobile networks
+#   jellyfin  (optional, `--profile jellyfin`) media server for the same
+#             library: phones, TVs, browsers, plus its own SyncPlay
+#
+# Configure in .env (created by install.sh), then: docker compose up -d
+
+name: watchparty
+
+services:
+  app:
+    build: ../server
+    image: watchparty-server:latest
+    restart: unless-stopped
+    environment:
+      SERVER_NAME: ${SERVER_NAME:-WatchParty}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      INVITE_CODE: ${INVITE_CODE:?set INVITE_CODE in .env}
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_SECRET: ${TURN_SECRET:-}
+      KEEP_ORIGINALS: ${KEEP_ORIGINALS:-false}
+      TRANSCODE_MAX_HEIGHT: ${TRANSCODE_MAX_HEIGHT:-1080}
+      TRANSCODE_PRESET: ${TRANSCODE_PRESET:-veryfast}
+      MAX_UPLOAD_GB: ${MAX_UPLOAD_GB:-50}
+    volumes:
+      - ${DATA_PATH:-/srv/watchparty}/data:/data
+      - ${DATA_PATH:-/srv/watchparty}/media:/media
+      - ${DATA_PATH:-/srv/watchparty}/inbox:/inbox
+    expose:
+      - "4000"
+    # Uncomment to reach the app directly on :4000 without Caddy/HTTPS:
+    # ports:
+    #   - "4000:4000"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+      JELLYFIN_ADDRESS: ${JELLYFIN_ADDRESS:-http://jellyfin.invalid}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  coturn:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    # TURN needs a wide UDP port range; host networking avoids NAT-in-NAT.
+    network_mode: host
+    command:
+      - -n
+      - --listening-port=3478
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET:?set TURN_SECRET in .env}
+      - --realm=${TURN_REALM:-watchparty}
+      - --external-ip=${PUBLIC_IP:?set PUBLIC_IP in .env}
+      - --min-port=49160
+      - --max-port=49250
+      - --no-cli
+      - --no-tlsv1
+      - --no-tlsv1_1
+      - --no-multicast-peers
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --total-quota=200
+      - --log-file=stdout
+
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    profiles: ["jellyfin"]
+    restart: unless-stopped
+    environment:
+      JELLYFIN_PublishedServerUrl: ${JELLYFIN_PUBLIC_URL:-}
+    volumes:
+      - ${DATA_PATH:-/srv/watchparty}/jellyfin/config:/config
+      - ${DATA_PATH:-/srv/watchparty}/jellyfin/cache:/cache
+      # The same library WatchParty fills, read-only: uploads show up here too.
+      - ${DATA_PATH:-/srv/watchparty}/media/library:/media/watchparty:ro
+      # Your own bigger collection (optional):
+      - ${DATA_PATH:-/srv/watchparty}/movies:/media/movies
+    ports:
+      - "8096:8096"
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Deploy / update WatchParty on the home server, from your Mac.
+#
+#   npm run deploy             # uses deploy/home.env (git-ignored), e.g.:
+#                                  TARGET=me@100.64.0.10
+#                                  DIR=apps/watchparty
+#   TARGET=me@host DIR=apps/watchparty bash deploy/deploy-home.sh
+#
+# Touches only $DIR on the server: copies the code, creates .env with fresh
+# secrets the first time (kept on later runs), builds and (re)starts the one
+# "watchparty" container on port 4000. Other sites and containers are untouched.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+[[ -f "$ROOT/deploy/home.env" ]] && . "$ROOT/deploy/home.env"
+TARGET="${TARGET:?Set TARGET=user@host in deploy/home.env}"
+DIR="${DIR:-watchparty}"                # relative to the remote home folder
+
+echo "▸ Copying code to ${TARGET}:~/${DIR}"
+ssh "$TARGET" "mkdir -p ~/${DIR}"
+rsync -az --delete \
+  --exclude node_modules --exclude 'desktop/' --exclude 'server/data/' \
+  --exclude 'deploy/.env' --exclude 'deploy/home.env' --exclude 'deploy/data/' --exclude .git --exclude .DS_Store \
+  "$ROOT/" "${TARGET}:~/${DIR}/"
+
+echo "▸ Building and starting the container"
+ssh "$TARGET" "DIR=${DIR} bash -s" <<'REMOTE'
+set -euo pipefail
+cd ~/"$DIR"/deploy
+if [[ ! -f .env ]]; then
+  umask 077
+  cat > .env <<EOF
+SERVER_NAME=WatchParty
+DATA_PATH=./data
+PORT=4000
+JWT_SECRET=$(openssl rand -hex 32)
+INVITE_CODE=$(openssl rand -hex 5)
+KEEP_ORIGINALS=false
+TRANSCODE_MAX_HEIGHT=1080
+TRANSCODE_PRESET=veryfast
+MAX_UPLOAD_GB=20
+EOF
+  echo "  created deploy/.env with new secrets"
+fi
+mkdir -p data/data data/media/library data/inbox
+docker compose -f docker-compose.home.yml up -d --build
+for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:4000/api/health >/dev/null 2>&1 && break; sleep 2; done
+curl -fsS http://127.0.0.1:4000/api/health >/dev/null && echo "  health: OK" || { echo "  health: FAILED"; docker compose -f docker-compose.home.yml logs --tail 40 app; exit 1; }
+TS_IP=$(tailscale ip -4 2>/dev/null | head -1 || true)
+echo
+echo "────────────────────────────────────────────"
+echo " WatchParty is running on the server"
+echo "  Tailnet address : http://${TS_IP:-<tailscale-ip>}:4000"
+echo "  Invite code     : $(grep ^INVITE_CODE= .env | cut -d= -f2)"
+echo "  Big files       : copy into ~/$DIR/deploy/data/inbox/"
+echo "  Logs            : cd ~/$DIR/deploy && docker compose -f docker-compose.home.yml logs -f"
+echo "────────────────────────────────────────────"
+REMOTE

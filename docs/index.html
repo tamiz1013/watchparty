@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WatchParty — watch together with friends</title>
+    <meta name="description" content="Watch Netflix, YouTube, YouTube Music and your own videos together, in sync, with voice and chat." />
+    <meta property="og:title" content="WatchParty — movie night, wherever you are" />
+    <meta property="og:description" content="Netflix, YouTube & your own videos in perfect sync, with voice chat. Download for Mac." />
+    <link rel="icon" href="icon.png" />
+    <style>
+      :root { --bg:#0a0a0f; --card:#12121a; --line:#262633; --text:#ececf3; --text2:#a3a3b8; --text3:#6e6e86; --accent:#7c5cff; }
+      * { box-sizing: border-box; }
+      body { margin:0; background:var(--bg); color:var(--text); font:16px/1.55 -apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,sans-serif; -webkit-font-smoothing:antialiased; }
+      .glow { position:fixed; inset:0; pointer-events:none; background:
+        radial-gradient(900px 600px at 15% -10%, rgba(124,92,255,.35), transparent 60%),
+        radial-gradient(700px 500px at 100% 30%, rgba(229,9,20,.18), transparent 60%); }
+      main { position:relative; max-width:980px; margin:0 auto; padding:56px 24px 80px; }
+      header { display:flex; align-items:center; gap:12px; font-weight:750; font-size:18px; }
+      header img { width:40px; height:40px; }
+      header a { margin-left:auto; color:var(--text2); font-weight:500; font-size:14px; text-decoration:none; }
+      h1 { font-size:clamp(38px,6vw,64px); line-height:1.02; letter-spacing:-.035em; margin:64px 0 18px; }
+      .lead { font-size:19px; color:var(--text2); max-width:620px; margin:0 0 34px; }
+      .downloads { display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+      .btn { display:inline-flex; align-items:center; gap:10px; height:54px; padding:0 22px; border-radius:14px; font-weight:650; font-size:16px; text-decoration:none; color:var(--text); border:1px solid var(--line); background:var(--card); transition:transform .1s, filter .15s; }
+      .btn:hover { transform:translateY(-1px); filter:brightness(1.1); }
+      .btn.primary { background:linear-gradient(180deg,#8b6dff,#6c4bf6); border-color:transparent; color:#fff; box-shadow:0 10px 30px rgba(124,92,255,.4); }
+      .btn small { font-weight:500; opacity:.8; }
+      .meta { color:var(--text3); font-size:14px; margin-top:14px; }
+      .meta a { color:var(--text2); }
+      .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin-top:64px; }
+      .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px; }
+      .card b { display:block; margin:8px 0 4px; }
+      .card p { margin:0; color:var(--text2); font-size:14.5px; }
+      .emoji { font-size:26px; }
+      h2 { margin:72px 0 18px; font-size:28px; letter-spacing:-.02em; }
+      ol.steps { counter-reset:s; list-style:none; padding:0; margin:0; display:grid; gap:12px; }
+      ol.steps li { counter-increment:s; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px 18px 16px 62px; position:relative; color:var(--text2); }
+      ol.steps li::before { content:counter(s); position:absolute; left:18px; top:15px; width:28px; height:28px; border-radius:50%; background:rgba(124,92,255,.18); color:#c4b5fd; display:grid; place-items:center; font-weight:700; font-size:14px; }
+      ol.steps b { color:var(--text); }
+      code { font:14px 'SF Mono',ui-monospace,Menlo,monospace; background:#1b1b26; border:1px solid var(--line); padding:2px 7px; border-radius:7px; color:#ddd6fe; }
+      .copy { cursor:pointer; }
+      .note { margin-top:14px; font-size:14px; color:var(--text3); }
+      footer { margin-top:80px; color:var(--text3); font-size:14px; }
+      footer a { color:var(--text2); }
+    </style>
+  </head>
+  <body>
+    <div class="glow"></div>
+    <main>
+      <header><img src="icon.png" alt="" />WatchParty<a href="https://github.com/tamiz1013/watchparty">GitHub ↗</a></header>
+
+      <h1>Movie night,<br />wherever you are.</h1>
+      <p class="lead">Watch Netflix, YouTube, YouTube Music and your own videos together, perfectly in sync. Talk, chat and react like you're on the same couch.</p>
+
+      <div class="downloads">
+        <a class="btn primary" id="dl-main" href="https://github.com/tamiz1013/watchparty/releases/latest/download/WatchParty-mac-arm64.dmg">
+           Download for Mac <small id="dl-main-arch">Apple Silicon</small>
+        </a>
+        <a class="btn" id="dl-alt" href="https://github.com/tamiz1013/watchparty/releases/latest/download/WatchParty-mac-x64.dmg">
+          <span id="dl-alt-label">Intel Mac</span>
+        </a>
+      </div>
+      <div class="meta"><span id="version">Latest version</span> · macOS 12 or newer · Not sure which Mac you have?  menu → <b>About This Mac</b>: “Chip: Apple M…” = Apple Silicon, “Processor: Intel” = Intel.</div>
+
+      <div class="grid">
+        <div class="card"><span class="emoji">🎬</span><b>Netflix &amp; YouTube in sync</b><p>Anyone presses play, pause or seeks and everyone's player follows, to the second.</p></div>
+        <div class="card"><span class="emoji">🎙️</span><b>Voice &amp; chat</b><p>Talk while you watch, send messages and float reactions over the movie.</p></div>
+        <div class="card"><span class="emoji">🎞️</span><b>Your own videos</b><p>Upload any movie file to the group library. Everyone can stream it together.</p></div>
+        <div class="card"><span class="emoji">🔄</span><b>Always up to date</b><p>The app updates itself with one click whenever a new version is out.</p></div>
+      </div>
+
+      <h2>Install in a minute</h2>
+      <ol class="steps">
+        <li><b>Download</b> the file above and open it.</li>
+        <li><b>Drag WatchParty into Applications</b> (the folder shown in the window).</li>
+        <li><b>First launch only:</b> open Applications, <b>right-click WatchParty → Open → Open</b>. If macOS says the app is “damaged”, open Terminal, paste
+          <code class="copy" title="Click to copy">xattr -cr /Applications/WatchParty.app</code>, press Enter, then open it again.</li>
+        <li><b>Sign up</b> with the <b>server address</b> and <b>invite code</b> your friend sent you, then join their room.</li>
+        <li><b>For Netflix:</b> in a room click <b>Watch → Netflix</b> and sign in to your own Netflix once. Wear headphones for voice.</li>
+      </ol>
+      <p class="note">Why the right-click? WatchParty is a free app without a paid Apple developer certificate, so macOS asks you to confirm the first time.</p>
+
+      <footer>WatchParty is open source · <a href="https://github.com/tamiz1013/watchparty/releases">All releases</a> · <a href="https://github.com/tamiz1013/watchparty#readme">Run your own server</a></footer>
+    </main>
+    <script>
+      const base = 'https://github.com/tamiz1013/watchparty/releases/latest/download/';
+      // Chrome/Firefox expose the GPU name; Apple M-series GPUs mean Apple Silicon.
+      function guessIntel() {
+        try {
+          const gl = document.createElement('canvas').getContext('webgl');
+          const ext = gl.getExtension('WEBGL_debug_renderer_info');
+          const r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
+          return /intel|amd|radeon/i.test(r) && !/apple/i.test(r);
+        } catch { return false; }
+      }
+      if (guessIntel()) {
+        document.getElementById('dl-main').href = base + 'WatchParty-mac-x64.dmg';
+        document.getElementById('dl-main-arch').textContent = 'Intel';
+        document.getElementById('dl-alt').href = base + 'WatchParty-mac-arm64.dmg';
+        document.getElementById('dl-alt-label').textContent = 'Apple Silicon Mac';
+      }
+      fetch('https://api.github.com/repos/tamiz1013/watchparty/releases/latest')
+        .then((r) => r.json())
+        .then((r) => { if (r.tag_name) document.getElementById('version').textContent = 'Version ' + r.tag_name.replace(/^v/, ''); })
+        .catch(() => {});
+      document.querySelectorAll('.copy').forEach((el) => el.addEventListener('click', () => {
+        navigator.clipboard.writeText(el.textContent).then(() => { const t = el.textContent; el.textContent = 'Copied ✓'; setTimeout(() => (el.textContent = t), 1200); });
+      }));
+    </script>
+  </body>
+</html>

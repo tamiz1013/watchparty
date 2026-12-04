@@ -1,0 +1,39 @@
+# WatchParty on a shared home server that already publishes sites through a
+# Cloudflare Tunnel (no Caddy, no coturn: HTTPS comes from Cloudflare, and the
+# router forwards no ports). Only the app container runs here.
+#
+#   docker compose -f docker-compose.home.yml up -d --build
+#
+# Reachable at:
+#   http://localhost:4000         -> what cloudflared points at
+#   http://<tailscale-ip>:4000    -> friends on your tailnet (fastest, no limits)
+
+name: watchparty
+
+services:
+  app:
+    build: ../server
+    image: watchparty-server:latest
+    container_name: watchparty
+    restart: unless-stopped
+    environment:
+      SERVER_NAME: ${SERVER_NAME:-WatchParty}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      INVITE_CODE: ${INVITE_CODE:?set INVITE_CODE in .env}
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_SECRET: ${TURN_SECRET:-}
+      KEEP_ORIGINALS: ${KEEP_ORIGINALS:-false}
+      TRANSCODE_MAX_HEIGHT: ${TRANSCODE_MAX_HEIGHT:-1080}
+      TRANSCODE_PRESET: ${TRANSCODE_PRESET:-veryfast}
+      MAX_UPLOAD_GB: ${MAX_UPLOAD_GB:-20}
+    volumes:
+      - ${DATA_PATH:-./data}/data:/data
+      - ${DATA_PATH:-./data}/media:/media
+      - ${DATA_PATH:-./data}/inbox:/inbox
+    ports:
+      - "${PORT:-4000}:4000"
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

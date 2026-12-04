@@ -1,0 +1,185 @@
+// End-to-end smoke test: boots a real server on a temp data dir and drives it
+// like two desktop apps would. Run with: npm test
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { io } from 'socket.io-client';
+
+const PORT = 4300 + Math.floor(Math.random() * 500);
+const BASE = `http://127.0.0.1:${PORT}`;
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-test-'));
+const INVITE = 'test-invite';
+let server;
+
+const api = async (p, { token, method = 'GET', body, headers = {} } = {}) => {
+  const res = await fetch(BASE + p, {
+    method,
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body && !(body instanceof Uint8Array) ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    body: body instanceof Uint8Array ? body : body ? JSON.stringify(body) : undefined,
+  });
+  const data = res.status === 204 ? null : await res.json().catch(() => null);
+  return { status: res.status, data };
+};
+const emit = (s, ev, payload) => new Promise((r) => (payload === undefined ? s.emit(ev, r) : s.emit(ev, payload, r)));
+const once = (s, ev) => new Promise((r) => s.once(ev, r));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+before(async () => {
+  server = spawn(process.execPath, ['src/index.js'], { env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, INVITE_CODE: INVITE }, stdio: 'pipe' });
+  server.stderr.on('data', (d) => process.stderr.write(d));
+  for (let i = 0; i < 50; i++) {
+    try {
+      if ((await fetch(`${BASE}/api/health`)).ok) return;
+    } catch {}
+    await sleep(100);
+  }
+  throw new Error('server did not start');
+});
+after(() => {
+  server.kill();
+  fs.rmSync(DATA, { recursive: true, force: true });
+});
+
+let alice, bob, roomId;
+
+test('register with invite code, login, first user is admin', async () => {
+  assert.equal((await api('/api/auth/register', { method: 'POST', body: { username: 'alice', password: 'secret1', inviteCode: 'wrong' } })).status, 403);
+  const a = await api('/api/auth/register', { method: 'POST', body: { username: 'alice', password: 'secret1', displayName: 'Alice', inviteCode: INVITE } });
+  assert.equal(a.status, 201);
+  assert.equal(a.data.user.isAdmin, true);
+  const b = await api('/api/auth/register', { method: 'POST', body: { username: 'bob', password: 'secret2', displayName: 'Bob', inviteCode: INVITE } });
+  assert.equal(b.data.user.isAdmin, false);
+  assert.equal((await api('/api/auth/login', { method: 'POST', body: { username: 'bob', password: 'nope' } })).status, 401);
+  const login = await api('/api/auth/login', { method: 'POST', body: { username: 'BOB', password: 'secret2' } });
+  assert.equal(login.status, 200);
+  alice = a.data;
+  bob = login.data;
+  assert.equal((await api('/api/auth/invite', { token: bob.token })).status, 403);
+  assert.equal((await api('/api/auth/invite', { token: alice.token })).data.inviteCode, INVITE);
+});
+
+test('rooms, chat, sync and voice signalling between two clients', async () => {
+  const r = await api('/api/rooms', { token: alice.token, method: 'POST', body: { name: 'Movie night' } });
+  assert.equal(r.status, 201);
+  roomId = r.data.item.id;
+
+  const sa = io(BASE, { auth: { token: alice.token }, transports: ['websocket'] });
+  const sb = io(BASE, { auth: { token: bob.token }, transports: ['websocket'] });
+  await Promise.all([once(sa, 'connect'), once(sb, 'connect')]);
+
+  const ja = await emit(sa, 'room:join', { roomId });
+  assert.equal(ja.room.name, 'Movie night');
+  const jb = await emit(sb, 'room:join', { roomId });
+  assert.equal(jb.members.length, 2);
+
+  // chat
+  const gotMsg = once(sb, 'chat:message');
+  await emit(sa, 'chat:send', { body: 'popcorn ready?' });
+  assert.equal((await gotMsg).body, 'popcorn ready?');
+
+  // load a web source + play/pause/seek propagate with server clock
+  const loaded = once(sb, 'player:state');
+  const res = await emit(sa, 'player:load', { source: { kind: 'youtube', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Test' } });
+  assert.ok(res.ok);
+  const st1 = await loaded;
+  assert.equal(st1.source.kind, 'youtube');
+  assert.equal(st1.paused, true);
+
+  const played = once(sb, 'player:state');
+  await emit(sa, 'player:action', { type: 'play', position: 10 });
+  const st2 = await played;
+  assert.equal(st2.paused, false);
+  assert.equal(st2.position, 10);
+  assert.equal(st2.by.displayName, 'Alice');
+
+  await sleep(400);
+  const now = await emit(sb, 'player:request-state');
+  const pos = now.position + (now.serverTime - now.updatedAt) / 1000;
+  assert.ok(pos > 10.3 && pos < 11, `clock advances while playing (${pos})`);
+
+  const paused = once(sa, 'player:state');
+  await emit(sb, 'player:action', { type: 'pause', position: 42 });
+  const st3 = await paused;
+  assert.equal(st3.paused, true);
+  assert.equal(st3.position, 42);
+
+  // rejects bad sources
+  assert.ok((await emit(sa, 'player:load', { source: { kind: 'web', url: 'javascript:alert(1)' } })).error);
+
+  // voice signalling
+  const va = await emit(sa, 'voice:join');
+  assert.equal(va.peers.length, 0);
+  const vb = await emit(sb, 'voice:join');
+  assert.equal(vb.peers.length, 1);
+  const sig = once(sa, 'rtc:signal');
+  sb.emit('rtc:signal', { to: vb.peers[0].peerId, data: { sdp: { type: 'offer', sdp: 'x' } } });
+  assert.equal((await sig).from, sb.id);
+
+  sa.close();
+  sb.close();
+});
+
+test('resumable upload → automatic conversion → range streaming → subtitles', { timeout: 120000 }, async () => {
+  // A short MKV with AC-3 audio: browsers cannot play AC-3, so the server must convert it.
+  const src = path.join(DATA, 'sample.mkv');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', '-shortest', src]);
+  const bytes = new Uint8Array(fs.readFileSync(src));
+
+  const created = await api('/api/uploads', { token: bob.token, method: 'POST', body: { filename: 'My.Holiday.Movie.2024.1080p.mkv', size: bytes.length } });
+  assert.equal(created.status, 201);
+  const id = created.data.id;
+
+  // send in two chunks, plus one deliberate wrong offset (must be refused)
+  const half = Math.floor(bytes.length / 2);
+  let r = await api(`/api/uploads/${id}`, { token: bob.token, method: 'PATCH', body: bytes.subarray(0, half), headers: { 'Upload-Offset': '0', 'Content-Type': 'application/octet-stream' } });
+  assert.equal(r.data.received, half);
+  r = await api(`/api/uploads/${id}`, { token: bob.token, method: 'PATCH', body: bytes.subarray(half), headers: { 'Upload-Offset': '0', 'Content-Type': 'application/octet-stream' } });
+  assert.equal(r.status, 409);
+  assert.equal((await api(`/api/uploads/${id}`, { token: bob.token })).data.received, half);
+  r = await api(`/api/uploads/${id}`, { token: bob.token, method: 'PATCH', body: bytes.subarray(half), headers: { 'Upload-Offset': String(half), 'Content-Type': 'application/octet-stream' } });
+  assert.equal(r.data.received, bytes.length);
+  const mediaId = r.data.mediaId;
+  assert.ok(mediaId);
+
+  let item;
+  for (let i = 0; i < 200; i++) {
+    item = (await api(`/api/media/${mediaId}`, { token: alice.token })).data.item;
+    if (item.status === 'ready' || item.status === 'failed') break;
+    await sleep(250);
+  }
+  assert.equal(item.status, 'ready', item.error || '');
+  assert.equal(item.title, 'My Holiday Movie (2024)');
+  assert.ok(item.duration > 5);
+  assert.equal(item.hasThumb, true);
+
+  // range request (what seeking does)
+  const range = await fetch(`${BASE}/api/media/${mediaId}/stream?token=${alice.token}`, { headers: { Range: 'bytes=100-199' } });
+  assert.equal(range.status, 206);
+  assert.equal((await range.arrayBuffer()).byteLength, 100);
+  assert.equal((await fetch(`${BASE}/api/media/${mediaId}/stream`)).status, 401);
+
+  // converted output is browser-safe: h264 + aac
+  const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', path.join(DATA, 'media', 'library', fs.readdirSync(path.join(DATA, 'media', 'library'))[0], 'My Holiday Movie (2024).mp4')]));
+  assert.deepEqual(probe.streams.map((s) => s.codec_name).sort(), ['aac', 'h264']);
+
+  // subtitles: SRT is converted to WebVTT
+  const sub = await api(`/api/media/${mediaId}/subtitles`, { token: bob.token, method: 'PUT', body: new TextEncoder().encode('1\n00:00:01,000 --> 00:00:03,000\nHello!\n'), headers: { 'Content-Type': 'text/plain' } });
+  assert.equal(sub.data.item.hasSubtitles, true);
+  const vtt = await (await fetch(`${BASE}/api/media/${mediaId}/subtitles?token=${alice.token}`)).text();
+  assert.match(vtt, /^WEBVTT/);
+  assert.match(vtt, /00:00:01\.000 --> 00:00:03\.000/);
+
+  // library source can be loaded into a room
+  const s = io(BASE, { auth: { token: alice.token }, transports: ['websocket'] });
+  await once(s, 'connect');
+  await emit(s, 'room:join', { roomId });
+  const loaded = await emit(s, 'player:load', { source: { kind: 'library', mediaId } });
+  assert.ok(loaded.ok);
+  s.close();
+
+  // only uploader/admin can delete; admin can
+  assert.equal((await api(`/api/media/${mediaId}`, { token: alice.token, method: 'DELETE' })).status, 204);
+});

@@ -1,0 +1,90 @@
+import Database from 'better-sqlite3';
+import crypto from 'node:crypto';
+import { config } from './config.js';
+
+export const db = new Database(config.dbFile);
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id            TEXT PRIMARY KEY,
+  username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  display_name  TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  color         TEXT NOT NULL,
+  is_admin      INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rooms (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  playback   TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id         TEXT PRIMARY KEY,
+  room_id    TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  user_id    TEXT REFERENCES users(id) ON DELETE SET NULL,
+  kind       TEXT NOT NULL DEFAULT 'text',
+  body       TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_id, created_at);
+
+CREATE TABLE IF NOT EXISTS media (
+  id            TEXT PRIMARY KEY,
+  title         TEXT NOT NULL,
+  uploader_id   TEXT REFERENCES users(id) ON DELETE SET NULL,
+  status        TEXT NOT NULL,          -- queued | processing | ready | failed
+  progress      REAL NOT NULL DEFAULT 0,
+  original_name TEXT,
+  size          INTEGER,
+  duration      REAL,
+  width         INTEGER,
+  height        INTEGER,
+  dir           TEXT,                   -- folder inside the library
+  source_file   TEXT,                   -- absolute path to the uploaded original
+  video_file    TEXT,                   -- file name inside dir
+  thumb_file    TEXT,
+  subtitle_file TEXT,
+  error         TEXT,
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS uploads (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  filename   TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  size       INTEGER NOT NULL,
+  received   INTEGER NOT NULL DEFAULT 0,
+  media_id   TEXT,
+  created_at INTEGER NOT NULL
+);
+`);
+
+export function newId(bytes = 9) {
+  return crypto.randomBytes(bytes).toString('base64url');
+}
+
+const COLORS = ['#f97316', '#eab308', '#22c55e', '#14b8a6', '#06b6d4', '#3b82f6', '#8b5cf6', '#d946ef', '#ec4899', '#ef4444'];
+export function pickColor(seed) {
+  let h = 0;
+  for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return COLORS[h % COLORS.length];
+}
+
+export function publicUser(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name,
+    color: row.color,
+    isAdmin: !!row.is_admin,
+  };
+}

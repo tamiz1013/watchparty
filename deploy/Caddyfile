@@ -1,0 +1,29 @@
+# SITE_ADDRESS is your domain (e.g. watch.example.com) for automatic HTTPS,
+# or ":80" to serve plain HTTP on the server's IP while you set things up.
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	# Big uploads and long streams: no body size limit, no timeouts.
+	request_body {
+		max_size 0
+	}
+
+	reverse_proxy app:4000 {
+		flush_interval -1
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}
+
+# Optional: Jellyfin on its own subdomain (set JELLYFIN_ADDRESS in .env and
+# start with --profile jellyfin).
+{$JELLYFIN_ADDRESS} {
+	reverse_proxy host.docker.internal:8096
+}

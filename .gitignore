@@ -1,0 +1,8 @@
+node_modules/
+desktop/dist/
+server/data/
+deploy/.env
+.DS_Store
+*.log
+deploy/home.env
+deploy/data/
