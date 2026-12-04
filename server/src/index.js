@@ -11,6 +11,7 @@ import { authRouter } from './auth.js';
 import { mediaRouter, uploadRouter, folderRouter, cleanStaleUploads } from './routes/media.js';
 import { attachRealtime, roomsRouter } from './realtime.js';
 import { resumePending, watchInbox } from './media/processor.js';
+import { importInboxToShared, sharedEnabled, startSharedSync } from './media/shared.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -32,6 +33,7 @@ app.get('/api/info', (req, res) => {
     version: pkg.version,
     registration: 'invite',
     guests: config.allowGuests,
+    sharedFolder: !!config.sharedDir,
     // Addresses on the server's own network: apps there upload at LAN speed.
     lanUrls: config.lanUrls,
   });
@@ -99,7 +101,8 @@ const io = new Server(server, {
 attachRealtime(io);
 
 resumePending();
-watchInbox();
+startSharedSync();
+watchInbox(sharedEnabled() ? { onFile: (file, parts, name) => importInboxToShared(file, parts, name) } : undefined);
 cleanStaleUploads();
 setInterval(cleanStaleUploads, 6 * 3600 * 1000).unref();
 

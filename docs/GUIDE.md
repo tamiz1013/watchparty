@@ -88,6 +88,21 @@ Open `https://watch.example.com`: it should say *"WatchParty server is running"*
 
 **Sharing over Tailscale:** go to login.tailscale.com → **Machines** → your server → **⋯ → Share…** → send the link. The friend accepts it and uses `http://<tailscale-ip>:4000` as the server in WatchParty.
 
+### Use a folder of videos you already have
+
+Got movies already on the server (a downloads folder, say)? Add it to `deploy/home.env` and deploy again:
+
+```bash
+SHARED_PATH=/home/<you>/media/downloads
+```
+
+- Everything in it shows up in Our Library within a minute, including new downloads as they finish. A folder holding a season (two or more videos) becomes a library folder; a single movie sits at the top level. Samples and unfinished downloads (`.aria2`, `.part`) are skipped.
+- **Files are never moved, renamed or converted**, so torrents keep seeding and no disk space is spent on copies. Subtitles next to the video (`Movie.srt`, `Subs/…/English.srt`) are picked up.
+- Each viewer gets the best way their device can play it: the file as-is, repackaged on the fly (e.g. MKV → MP4, which costs almost no CPU), or converted live to H.264 for devices that cannot decode HEVC/x265. Macs (app and Chrome) play x265 directly.
+- The **quality button** in the player (Original / 1080p / 720p / 480p) makes the server convert live to a smaller size, handy for friends on slow connections or 4K files over the internet.
+- **Uploads are saved into this folder**, inside the library folder you uploaded to.
+- **Remove from library** hides a video; the file stays on disk. Delete the file from the folder and it leaves the library by itself.
+
 ### No app needed: browser and guest links
 
 - Open the server's address in any browser (`http://localhost:4000`, `http://<lan-ip>:4000`, `http://<tailscale-ip>:4000` or your public address) to use WatchParty without installing anything. Our Library and YouTube / YouTube Music work in the browser. **Netflix needs the desktop app** (its DRM only works there).

@@ -26,6 +26,9 @@ services:
       SERVER_NAME: ${SERVER_NAME:-WatchParty}
       PORT: ${PORT:-4000}
       ALLOW_GUESTS: ${ALLOW_GUESTS:-true}
+      # An existing folder of videos on the server (e.g. downloads), shown in
+      # the library and streamed in place. Uploads are saved into it too.
+      SHARED_DIR: ${SHARED_PATH:+/srv/shared}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       INVITE_CODE: ${INVITE_CODE:?set INVITE_CODE in .env}
       TURN_URLS: ${TURN_URLS:-}
@@ -38,6 +41,7 @@ services:
     # instant move on the same disk, however big the file.
     volumes:
       - ${DATA_PATH:-./data}:/srv/watchparty
+      - ${SHARED_PATH:-./data/shared}:/srv/shared
     network_mode: host
     logging:
       driver: json-file

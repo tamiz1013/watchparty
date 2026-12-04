@@ -21,7 +21,7 @@ export const isVideoFile = (name) => VIDEO_EXT.has(path.extname(name).toLowerCas
 const getMedia = db.prepare('SELECT * FROM media WHERE id = ?');
 const updateStatus = db.prepare('UPDATE media SET status = ?, progress = ?, error = ? WHERE id = ?');
 
-function run(cmd, args, { onStdout } = {}) {
+export function run(cmd, args, { onStdout } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
@@ -40,7 +40,7 @@ function run(cmd, args, { onStdout } = {}) {
   });
 }
 
-async function probe(file) {
+export async function probe(file) {
   const out = await run(config.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]);
   return JSON.parse(out);
 }
@@ -60,8 +60,8 @@ export function slugify(title) {
 export function titleFromFilename(name) {
   let base = path.basename(name, path.extname(name)).replace(/[._]+/g, ' ');
   const year = base.match(/\b(19|20)\d{2}\b/);
-  if (year) base = `${base.slice(0, year.index).trim()} (${year[0]})`;
-  base = base.replace(/\b(1080p|720p|2160p|4k|x264|x265|h264|h265|hevc|bluray|web-?dl|webrip|hdrip|dvdrip|aac|ac3|ddp?5 1)\b.*$/i, '').trim();
+  if (year && year.index > 0) base = `${base.slice(0, year.index).replace(/[\s([{-]+$/, '').trim()} (${year[0]})`;
+  base = base.replace(/[\s([{-]*\b(1080p|720p|480p|2160p|4k|x264|x265|h264|h265|hevc|10bit|bluray|brrip|web-?dl|webrip|web|hdrip|dvdrip|hdtv|aac\d?|ac3|ddp?5 1)\b.*$/i, '').trim();
   return base || 'Untitled video';
 }
 
@@ -233,7 +233,7 @@ export function resumePending() {
   }
 }
 
-function moveFile(from, to) {
+export function moveFile(from, to) {
   try {
     fs.renameSync(from, to);
   } catch (err) {
@@ -272,7 +272,7 @@ function ensureFolderPath(parts) {
  *   inbox/Anime/Naruto/Episode 1.mkv  ->  Anime › Naruto
  * When the inbox is on the same disk as the data folder the move is instant.
  */
-export function watchInbox() {
+export function watchInbox({ onFile } = {}) {
   const seen = new Map();
   const walk = (dir, parts, depth) => {
     let entries = [];
@@ -306,6 +306,15 @@ export function watchInbox() {
         continue;
       }
       seen.delete(file);
+      if (onFile) {
+        console.log(`[inbox] moving ${[...parts, entry.name].join('/')} into the shared folder`);
+        try {
+          onFile(staged, parts, entry.name);
+        } catch (err) {
+          console.error(`[inbox] ${entry.name}:`, err.message);
+        }
+        continue;
+      }
       const folderId = parts.length ? ensureFolderPath(parts) : null;
       console.log(`[inbox] importing ${[...parts, entry.name].join('/')}`);
       createMedia({ title: titleFromFilename(entry.name), sourceFile: staged, originalName: entry.name, folderId });

@@ -1,0 +1,553 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { config } from '../config.js';
+import { db, newId } from '../db.js';
+import { isVideoFile, mediaEvents, moveFile, probe, run, srtToVtt, titleFromFilename } from './processor.js';
+
+/*
+ * Shared folder
+ * -------------
+ * An existing folder of videos on the server (say, a downloads folder) is
+ * mirrored into the library. Files stay exactly where they are: nothing is
+ * moved, renamed or converted, so torrents keep seeding and no disk space is
+ * spent on copies. Each video is probed once (codecs, length, a thumbnail)
+ * and then streamed:
+ *
+ *   direct     the file as-is with range requests, when the viewer's device
+ *              can play it (e.g. MP4 with H.264/HEVC + AAC)
+ *   copy       repackaged on the fly into fragmented MP4: the picture is
+ *              copied untouched (cheap), audio becomes AAC if needed.
+ *              For MKV files the device can decode.
+ *   transcode  converted on the fly to H.264 at a chosen height, for devices
+ *              that cannot decode the original (e.g. HEVC on Linux/Windows)
+ *              or for slow connections.
+ *
+ * Sub-folders with two or more videos (a season, a series) become library
+ * folders; a folder holding a single movie is not worth a click, so that
+ * movie sits one level up. New uploads are saved into the shared folder.
+ */
+
+const SKIP_EXT = /\.(part|!qb|crdownload|tmp|aria2)$/i;
+const SAMPLE = /(^|[\s._\-[(])sample([\s._\-\])]|$)/i;
+const STABLE_MS = Number(process.env.SHARED_STABLE_SECONDS ?? 60) * 1000; // untouched this long before import
+
+const cache = (...p) => path.join(config.cacheDir, ...p);
+fs.mkdirSync(cache('thumbs'), { recursive: true });
+fs.mkdirSync(cache('subs'), { recursive: true });
+
+export const sharedEnabled = () => !!config.sharedDir;
+
+export function sharedAbs(rel) {
+  const root = config.sharedDir;
+  const abs = path.resolve(root, rel);
+  if (abs !== root && !abs.startsWith(root + path.sep)) throw new Error('Bad path');
+  return abs;
+}
+
+const toRel = (abs) => path.relative(config.sharedDir, abs).split(path.sep).join('/');
+
+// ------------------------------------------------------------------ folders
+const folderByExtDir = db.prepare('SELECT * FROM folders WHERE ext_dir = ?');
+const getFolder = db.prepare('SELECT * FROM folders WHERE id = ?');
+
+/** "Rick.and.Morty.S04.1080p.BluRay.x265-RARBG" -> "Rick and Morty S04" */
+export function folderTitle(dirName) {
+  return titleFromFilename(`${dirName}.dir`).slice(0, 60);
+}
+
+function ensureExtFolder(relDir, parentId) {
+  const existing = folderByExtDir.get(relDir);
+  if (existing) return existing.id;
+  const id = newId(6);
+  db.prepare('INSERT INTO folders (id, name, parent_id, ext_dir, created_at) VALUES (?, ?, ?, ?, ?)').run(id, folderTitle(path.posix.basename(relDir)), parentId, relDir, Date.now());
+  mediaEvents.emit('folders');
+  return id;
+}
+
+/**
+ * Directory (relative to the shared folder) where uploads into a library
+ * folder are saved. Folders made in the app get a directory on first use.
+ */
+export function dirForFolder(folderId) {
+  const chain = [];
+  for (let f = folderId ? getFolder.get(folderId) : null, i = 0; f && i < 30; f = f.parent_id ? getFolder.get(f.parent_id) : null, i++) chain.unshift(f);
+  let dir = '';
+  for (const f of chain) {
+    if (f.ext_dir !== null && f.ext_dir !== undefined) dir = f.ext_dir;
+    else {
+      const safe = f.name.replace(/[\\/:*?"<>|]+/g, '-').replace(/^\.+/, '').trim() || 'Folder';
+      dir = dir ? `${dir}/${safe}` : safe;
+      db.prepare('UPDATE folders SET ext_dir = ? WHERE id = ?').run(dir, f.id);
+    }
+  }
+  return dir;
+}
+
+// ------------------------------------------------------------------ scanning
+function walk(absDir, out, depth = 0) {
+  let entries;
+  try {
+    entries = fs.readdirSync(absDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entries) {
+    if (e.name.startsWith('.')) continue;
+    const abs = path.join(absDir, e.name);
+    if (e.isDirectory()) {
+      if (depth < 8) walk(abs, out, depth + 1);
+    } else if (e.isFile() && isVideoFile(e.name) && !SKIP_EXT.test(e.name)) {
+      if (fs.existsSync(`${abs}.aria2`)) continue; // aria2 is still downloading it
+      let st;
+      try {
+        st = fs.statSync(abs);
+      } catch {
+        continue;
+      }
+      if (SAMPLE.test(e.name) && st.size < 500 * 1024 * 1024) continue;
+      out.push({ abs, rel: toRel(abs), size: st.size, mtime: Math.floor(st.mtimeMs) });
+    }
+  }
+}
+
+/** Library folder for a file: directories with 2+ videos become folders. */
+function folderFor(rel, counts) {
+  const parts = rel.split('/').slice(0, -1);
+  let parentId = null;
+  for (let i = 0; i < parts.length; i++) {
+    const dir = parts.slice(0, i + 1).join('/');
+    if ((counts.get(dir) || 0) >= 2) parentId = ensureExtFolder(dir, parentId);
+  }
+  return parentId;
+}
+
+const insertShared = db.prepare(`
+  INSERT INTO media (id, title, uploader_id, status, original_name, size, ext_path, ext_mtime, folder_id, ext_info, created_at)
+  VALUES (@id, @title, @uploader_id, 'queued', @original_name, @size, @ext_path, @ext_mtime, @folder_id, @ext_info, @created_at)`);
+
+/** Add one file from the shared folder to the library (if it is not there yet). */
+export function registerSharedFile(rel, { folderId = null, uploaderId = null, title = null, autoFolder = null } = {}) {
+  const existing = db.prepare('SELECT id FROM media WHERE ext_path = ?').get(rel);
+  if (existing) return existing.id;
+  const st = fs.statSync(sharedAbs(rel));
+  const id = newId();
+  insertShared.run({
+    id,
+    title: title || titleFromFilename(path.posix.basename(rel)),
+    uploader_id: uploaderId,
+    original_name: path.posix.basename(rel),
+    size: st.size,
+    ext_path: rel,
+    ext_mtime: Math.floor(st.mtimeMs),
+    folder_id: folderId,
+    ext_info: JSON.stringify({ autoFolder }),
+    created_at: Date.now(),
+  });
+  mediaEvents.emit('changed', id);
+  enqueueProbe(id);
+  return id;
+}
+
+let scanning = null;
+export function scanShared() {
+  if (!sharedEnabled()) return Promise.resolve({ added: 0, removed: 0, total: 0 });
+  scanning ||= Promise.resolve()
+    .then(scanOnce)
+    .finally(() => {
+      scanning = null;
+    });
+  return scanning;
+}
+
+function scanOnce() {
+  const root = config.sharedDir;
+  if (!fs.existsSync(root)) {
+    console.warn(`[shared] folder not found: ${root}`);
+    return { added: 0, removed: 0, total: 0 };
+  }
+  const files = [];
+  walk(root, files);
+
+  // How many videos each directory holds (including sub-directories).
+  const counts = new Map();
+  for (const f of files) {
+    const parts = f.rel.split('/').slice(0, -1);
+    for (let i = 1; i <= parts.length; i++) {
+      const dir = parts.slice(0, i).join('/');
+      counts.set(dir, (counts.get(dir) || 0) + 1);
+    }
+  }
+
+  const known = new Map(db.prepare('SELECT id, ext_path, ext_mtime, size, folder_id, ext_info, hidden FROM media WHERE ext_path IS NOT NULL').all().map((r) => [r.ext_path, r]));
+  const seen = new Set();
+  let added = 0;
+  const now = Date.now();
+  for (const f of files) {
+    seen.add(f.rel);
+    const row = known.get(f.rel);
+    if (!row) {
+      if (now - f.mtime < STABLE_MS) continue; // still being written
+      const folderId = folderFor(f.rel, counts);
+      registerSharedFile(f.rel, { folderId, autoFolder: folderId });
+      added++;
+      continue;
+    }
+    if (row.hidden) continue;
+    // A season that grew past one episode: move items nobody re-filed by hand.
+    const info = safeJson(row.ext_info);
+    const wanted = folderFor(f.rel, counts);
+    if (wanted !== info.autoFolder && (row.folder_id || null) === (info.autoFolder || null)) {
+      db.prepare('UPDATE media SET folder_id = ?, ext_info = ? WHERE id = ?').run(wanted, JSON.stringify({ ...info, autoFolder: wanted }), row.id);
+      mediaEvents.emit('changed', row.id);
+    }
+    // Replaced or finished downloading since the last probe.
+    if (row.size !== f.size || row.ext_mtime !== f.mtime) {
+      if (now - f.mtime < STABLE_MS) continue;
+      db.prepare("UPDATE media SET size = ?, ext_mtime = ?, status = 'queued' WHERE id = ?").run(f.size, f.mtime, row.id);
+      enqueueProbe(row.id);
+    }
+  }
+
+  // Files deleted from disk leave the library too. If the folder looks empty
+  // (a disk that is not mounted), keep everything rather than wipe the library.
+  let removed = 0;
+  if (files.length > 0 || known.size === 0) {
+    for (const [rel, row] of known) {
+      if (seen.has(rel)) continue;
+      if (fs.existsSync(sharedAbs(rel))) continue; // e.g. temporarily filtered (still downloading)
+      db.prepare('DELETE FROM media WHERE id = ?').run(row.id);
+      fs.rmSync(cache('thumbs', `${row.id}.jpg`), { force: true });
+      fs.rmSync(cache('subs', `${row.id}.vtt`), { force: true });
+      mediaEvents.emit('deleted', row.id);
+      removed++;
+    }
+  }
+  // Folders made from directories that no longer hold any video.
+  for (const f of db.prepare('SELECT id, ext_dir FROM folders WHERE ext_dir IS NOT NULL').all()) {
+    const inUse = db.prepare('SELECT 1 FROM media WHERE folder_id = ? LIMIT 1').get(f.id) || db.prepare('SELECT 1 FROM folders WHERE parent_id = ? LIMIT 1').get(f.id);
+    if (!inUse && !fs.existsSync(sharedAbs(f.ext_dir))) {
+      db.prepare('DELETE FROM folders WHERE id = ?').run(f.id);
+      mediaEvents.emit('folders');
+    }
+  }
+  if (added || removed) console.log(`[shared] +${added} -${removed} (${files.length} videos in ${root})`);
+  return { added, removed, total: files.length };
+}
+
+export function startSharedSync() {
+  if (!sharedEnabled()) return;
+  console.log(`[shared] library folder: ${config.sharedDir}`);
+  for (const row of db.prepare("SELECT id FROM media WHERE ext_path IS NOT NULL AND status IN ('queued', 'processing')").all()) enqueueProbe(row.id);
+  scanShared().catch((err) => console.error('[shared] scan failed:', err.message));
+  setInterval(() => scanShared().catch((err) => console.error('[shared] scan failed:', err.message)), config.sharedScanSeconds * 1000).unref();
+}
+
+/** Save a finished upload into the shared folder and add it to the library. */
+export function saveUploadToShared(stagedFile, { filename, title, folderId, uploaderId }) {
+  const dir = dirForFolder(folderId);
+  const absDir = sharedAbs(dir || '.');
+  fs.mkdirSync(absDir, { recursive: true });
+  const safe = path.basename(filename).replace(/[\\/:*?"<>|]+/g, '-').replace(/^\.+/, '') || `video${path.extname(stagedFile)}`;
+  const ext = path.extname(safe);
+  let target = path.join(absDir, safe);
+  for (let i = 2; fs.existsSync(target); i++) target = path.join(absDir, `${path.basename(safe, ext)} (${i})${ext}`);
+  moveFile(stagedFile, target);
+  return registerSharedFile(toRel(target), { folderId, uploaderId, title });
+}
+
+/** Inbox files (shared mode): move into the shared folder, keeping sub-folders. */
+export function importInboxToShared(file, parts, name = path.basename(file)) {
+  const dir = sharedAbs(parts.join('/') || '.');
+  fs.mkdirSync(dir, { recursive: true });
+  let target = path.join(dir, name);
+  const ext = path.extname(name);
+  for (let i = 2; fs.existsSync(target); i++) target = path.join(dir, `${path.basename(name, ext)} (${i})${ext}`);
+  moveFile(file, target);
+  fs.utimesSync(target, new Date(), new Date(Date.now() - STABLE_MS - 1000));
+  scanShared().catch(() => {});
+}
+
+// ------------------------------------------------------------------ probing
+const probeQueue = [];
+let probing = 0;
+
+function enqueueProbe(id) {
+  if (!probeQueue.includes(id)) probeQueue.push(id);
+  pumpProbe();
+}
+
+function pumpProbe() {
+  while (probing < 2 && probeQueue.length) {
+    const id = probeQueue.shift();
+    probing++;
+    probeOne(id)
+      .catch((err) => {
+        console.error(`[shared] cannot read ${id}:`, err.message);
+        db.prepare("UPDATE media SET status = 'failed', error = ? WHERE id = ?").run(String(err.message).slice(0, 300), id);
+      })
+      .finally(() => {
+        probing--;
+        mediaEvents.emit('changed', id);
+        pumpProbe();
+      });
+  }
+}
+
+const HDR_TRANSFERS = new Set(['smpte2084', 'arib-std-b67']);
+
+function pickAudio(streams) {
+  const audio = streams.filter((s) => s.codec_type === 'audio');
+  const lang = (s) => String(s.tags?.language || '').toLowerCase();
+  return audio.find((s) => s.disposition?.default && ['eng', 'en', ''].includes(lang(s))) || audio.find((s) => ['eng', 'en'].includes(lang(s))) || audio.find((s) => s.disposition?.default) || audio[0] || null;
+}
+
+const TEXT_SUBS = new Set(['subrip', 'ass', 'ssa', 'mov_text', 'webvtt', 'text']);
+
+/** Subtitles next to the video: Movie.srt, Movie.en.srt, Subs/Movie/*English*.srt, Subs/*.srt */
+function findSidecar(rel, onlyVideoInDir) {
+  const abs = sharedAbs(rel);
+  const dir = path.dirname(abs);
+  const base = path.basename(abs, path.extname(abs));
+  const isSub = (n) => /\.(srt|vtt)$/i.test(n);
+  const english = (list) => list.find((n) => /(^|[^a-z])(en|eng|english)([^a-z]|$)/i.test(n)) || null;
+  const ls = (d) => {
+    try {
+      return fs.readdirSync(d).filter(isSub).sort();
+    } catch {
+      return [];
+    }
+  };
+  const here = ls(dir);
+  const exact = here.find((n) => n.slice(0, n.lastIndexOf('.')) === base);
+  if (exact) return toRel(path.join(dir, exact));
+  const prefixed = here.filter((n) => n.startsWith(`${base}.`));
+  if (prefixed.length) return toRel(path.join(dir, english(prefixed) || prefixed[0]));
+  for (const subsDir of ['Subs', 'subs', 'Subtitles', 'subtitles']) {
+    const own = ls(path.join(dir, subsDir, base));
+    if (own.length) return toRel(path.join(dir, subsDir, base, english(own) || own[0]));
+    if (onlyVideoInDir) {
+      const all = ls(path.join(dir, subsDir));
+      const pick = english(all);
+      if (pick) return toRel(path.join(dir, subsDir, pick));
+    }
+  }
+  if (onlyVideoInDir) {
+    const pick = english(here) || (here.length === 1 ? here[0] : null);
+    if (pick) return toRel(path.join(dir, pick));
+  }
+  return null;
+}
+
+let hasZscale = null;
+async function zscaleAvailable() {
+  if (hasZscale !== null) return hasZscale;
+  try {
+    hasZscale = /\bzscale\b/.test(await run(config.ffmpeg, ['-hide_banner', '-filters'])) && /\btonemap\b/.test(await run(config.ffmpeg, ['-hide_banner', '-filters']));
+  } catch {
+    hasZscale = false;
+  }
+  return hasZscale;
+}
+
+function toneMap(hdr, zscale) {
+  return hdr && zscale ? 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,' : '';
+}
+
+async function probeOne(id) {
+  const row = db.prepare('SELECT * FROM media WHERE id = ?').get(id);
+  if (!row?.ext_path) return;
+  db.prepare("UPDATE media SET status = 'processing', progress = 0 WHERE id = ?").run(id);
+  const abs = sharedAbs(row.ext_path);
+  const st = fs.statSync(abs);
+  const info = await probe(abs);
+  const video = info.streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
+  if (!video) throw new Error('No video stream found in this file');
+  const audio = pickAudio(info.streams);
+  const bits = Number(video.bits_per_raw_sample) || (/10|12/.test(video.pix_fmt || '') ? 10 : 8);
+  const duration = Number(info.format?.duration || video.duration || 0);
+  const siblings = fs.readdirSync(path.dirname(abs)).filter((n) => isVideoFile(n) && !SAMPLE.test(n)).length;
+  const sidecar = findSidecar(row.ext_path, siblings === 1);
+  const textSub = info.streams.find((s) => s.codec_type === 'subtitle' && TEXT_SUBS.has(s.codec_name) && /^(en|eng|)$/i.test(s.tags?.language || ''));
+  const hdr = HDR_TRANSFERS.has(video.color_transfer);
+  const ext = {
+    ...safeJson(row.ext_info),
+    container: String(info.format?.format_name || ''),
+    startTime: Number(info.format?.start_time || 0) || 0,
+    v: { idx: video.index, codec: video.codec_name, tag: video.codec_tag_string, profile: video.profile, pixFmt: video.pix_fmt, bits, hdr, w: video.width, h: video.height },
+    a: audio ? { idx: audio.index, codec: audio.codec_name, ch: audio.channels } : null,
+    sub: sidecar ? { file: sidecar } : textSub ? { stream: textSub.index } : null,
+  };
+
+  // Thumbnail (from 10% in, at most 5 minutes in).
+  let thumb = null;
+  try {
+    const at = duration ? Math.min(duration * 0.1, 300) : 5;
+    const out = cache('thumbs', `${id}.jpg`);
+    await run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(at), '-i', abs, '-map', `0:${video.index}`, '-frames:v', '1', '-vf', `${toneMap(hdr, await zscaleAvailable())}scale=640:-2,format=yuvj420p`, '-q:v', '4', out]);
+    thumb = 'cache';
+  } catch {
+    /* thumbnail is optional */
+  }
+
+  db.prepare(
+    `UPDATE media SET status = 'ready', progress = 1, error = NULL, duration = ?, width = ?, height = ?, size = ?, ext_mtime = ?, ext_info = ?, thumb_file = ?, subtitle_file = ? WHERE id = ?`
+  ).run(duration || null, video.width || null, video.height || null, st.size, Math.floor(st.mtimeMs), JSON.stringify(ext), thumb, ext.sub ? 'shared' : null, id);
+}
+
+export function safeJson(text) {
+  try {
+    return JSON.parse(text || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+/** What clients need to choose how to play a shared video. */
+export function playbackInfo(row) {
+  const e = safeJson(row.ext_info);
+  if (!e.v) return null;
+  const container = /mp4|mov|m4a|3gp/.test(e.container) ? 'mp4' : /matroska|webm/.test(e.container) ? (/webm/.test(path.extname(row.ext_path)) ? 'webm' : 'mkv') : e.container.split(',')[0];
+  return { container, vcodec: e.v.codec, tag: e.v.tag, profile: e.v.profile, bits: e.v.bits, hdr: !!e.v.hdr, width: e.v.w, height: e.v.h, acodec: e.a?.codec || null, channels: e.a?.ch || 0 };
+}
+
+// ------------------------------------------------------------------ streaming
+/** The file as-is, with range requests (instant seeking). */
+export function serveDirect(req, res, row) {
+  const abs = sharedAbs(row.ext_path);
+  let st;
+  try {
+    st = fs.statSync(abs);
+  } catch {
+    return res.status(404).json({ error: 'The file is gone from the shared folder' });
+  }
+  const type = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska' }[path.extname(abs).toLowerCase()] || 'application/octet-stream';
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', type);
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  let start = 0;
+  let end = st.size - 1;
+  if (m) {
+    if (m[1] === '' && m[2] !== '') start = Math.max(0, st.size - Number(m[2]));
+    else {
+      start = Number(m[1] || 0);
+      if (m[2] !== '') end = Math.min(end, Number(m[2]));
+    }
+    if (start > end || start >= st.size) {
+      res.setHeader('Content-Range', `bytes */${st.size}`);
+      return res.status(416).end();
+    }
+    res.status(206).setHeader('Content-Range', `bytes ${start}-${end}/${st.size}`);
+  }
+  res.setHeader('Content-Length', end - start + 1);
+  if (req.method === 'HEAD') return res.end();
+  const stream = fs.createReadStream(abs, { start, end });
+  stream.on('error', () => res.destroy());
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
+
+/**
+ * Where a stream that should start at `t` seconds really starts. Copying the
+ * picture can only begin at a keyframe, so we look up the last one before t.
+ */
+export async function seekPoint(row, t, mode) {
+  const e = safeJson(row.ext_info);
+  const target = Math.max(0, Number(t) || 0);
+  if (mode !== 'copy' || target < 0.5) return mode === 'copy' ? 0 : target;
+  const abs = sharedAbs(row.ext_path);
+  const from = Math.max(0, target - 20) + e.startTime;
+  const out = await run(config.ffprobe, ['-v', 'error', '-select_streams', String(e.v.idx), '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', '-read_intervals', `${from}%${target + e.startTime + 0.05}`, abs]);
+  let best = null;
+  for (const line of out.split('\n')) {
+    const [pts, flags] = line.split(',');
+    const time = Number(pts) - e.startTime;
+    if (flags?.includes('K') && Number.isFinite(time) && time <= target + 0.01 && (best === null || time > best)) best = time;
+  }
+  return best === null ? Math.max(0, target - 0) : Math.max(0, best);
+}
+
+let liveTranscodes = 0;
+
+/** Fragmented MP4 produced on the fly from `start` seconds. */
+export async function serveLive(req, res, row) {
+  const e = safeJson(row.ext_info);
+  const mode = req.query.mode === 'transcode' ? 'transcode' : 'copy';
+  const start = Math.max(0, Number(req.query.start) || 0);
+  const height = Math.max(240, Math.min(2160, Number(req.query.h) || 1080));
+  if (mode === 'transcode' && liveTranscodes >= config.maxLiveTranscodes) {
+    return res.status(503).json({ error: 'The server is busy converting other videos. Try “Original” quality or wait a moment.' });
+  }
+  const abs = sharedAbs(row.ext_path);
+  // Audio is always made stereo AAC: tiny cost, plays everywhere, and 5.1
+  // tracks sound right on laptop speakers and headphones.
+  const audioArgs = !e.a ? [] : ['-map', `0:${e.a.idx}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k'];
+  const maxrate = height >= 1080 ? '8M' : height >= 720 ? '4M' : '2M';
+  const videoArgs =
+    mode === 'copy'
+      ? ['-c:v', 'copy', ...(e.v.codec === 'hevc' ? ['-tag:v', 'hvc1'] : [])]
+      : [
+          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-maxrate', maxrate, '-bufsize', maxrate.replace('M', '') * 2 + 'M',
+          '-g', '48', '-keyint_min', '48', '-sc_threshold', '0', '-profile:v', 'high',
+          '-vf', `${toneMap(e.v.hdr, await zscaleAvailable())}scale=-2:'min(${height},ih)',format=yuv420p`,
+        ];
+  const args = [
+    '-hide_banner', '-loglevel', 'error', '-nostdin',
+    ...(start > 0 ? ['-ss', String(start + (mode === 'copy' ? 0.01 : 0))] : []),
+    '-i', abs,
+    '-map', `0:${e.v.idx}`, ...videoArgs, ...audioArgs,
+    '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '2000000',
+    '-f', 'mp4', 'pipe:1',
+  ];
+  const child = spawn(config.ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  if (mode === 'transcode') liveTranscodes++;
+  let finished = false;
+  const done = () => {
+    if (finished) return;
+    finished = true;
+    if (mode === 'transcode') liveTranscodes--;
+  };
+  let errText = '';
+  child.stderr.on('data', (d) => (errText = (errText + d).slice(-2000)));
+  child.on('close', (code) => {
+    done();
+    if (code && !res.writableEnded && !res.destroyed && errText) console.error(`[stream] ${row.title}: ${errText.trim().split('\n').pop()}`);
+  });
+  child.on('error', done);
+  res.on('close', () => {
+    if (!finished) child.kill('SIGKILL');
+  });
+  res.setHeader('Content-Type', 'video/mp4');
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'HEAD') return res.end();
+  child.stdout.pipe(res);
+}
+
+// ------------------------------------------------------------------ subtitles
+const extracting = new Map();
+export async function sharedSubtitles(row) {
+  const e = safeJson(row.ext_info);
+  if (!e.sub) return null;
+  if (e.sub.file) {
+    const raw = fs.readFileSync(sharedAbs(e.sub.file));
+    let text = raw.toString('utf8');
+    if (text.includes('�')) text = raw.toString('latin1'); // old Windows-1252 .srt files
+    return srtToVtt(text);
+  }
+  const out = cache('subs', `${row.id}.vtt`);
+  if (fs.existsSync(out)) return fs.readFileSync(out, 'utf8');
+  if (e.sub.stream === undefined) return null;
+  if (!extracting.has(row.id)) {
+    const tmp = `${out}.tmp`;
+    extracting.set(
+      row.id,
+      run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', sharedAbs(row.ext_path), '-map', `0:${e.sub.stream}`, '-f', 'webvtt', tmp])
+        .then(() => fs.renameSync(tmp, out))
+        .finally(() => extracting.delete(row.id))
+    );
+  }
+  await extracting.get(row.id);
+  return fs.readFileSync(out, 'utf8');
+}

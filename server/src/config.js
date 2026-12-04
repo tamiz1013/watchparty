@@ -66,6 +66,14 @@ export const config = {
   uploadsDir: path.join(dataDir, 'uploads'),
   inboxDir: path.resolve(env.INBOX_DIR || path.join(dataDir, 'inbox')),
   libraryDir: path.join(mediaDir, 'library'),
+  cacheDir: path.join(dataDir, 'cache'),
+
+  // Shared folder: an existing folder of videos (e.g. a downloads folder) that
+  // becomes part of the library. Files are streamed in place, never moved or
+  // converted, and new uploads are saved into it.
+  sharedDir: env.SHARED_DIR ? path.resolve(env.SHARED_DIR) : null,
+  sharedScanSeconds: Number(env.SHARED_SCAN_SECONDS || 60),
+  maxLiveTranscodes: Number(env.MAX_LIVE_TRANSCODES || 3),
   dbFile: path.join(dataDir, 'watchparty.db'),
 
   jwtSecret: persistentSecret('jwt-secret', env.JWT_SECRET),
@@ -101,6 +109,10 @@ export const config = {
   turnTtlSeconds: 12 * 3600,
 };
 
-for (const dir of [config.uploadsDir, config.inboxDir, config.libraryDir]) {
+// With a shared folder, uploads are staged inside it so finishing an upload
+// is an instant rename, not a copy between disks.
+if (config.sharedDir) config.uploadsDir = path.join(config.sharedDir, '.watchparty-uploads');
+
+for (const dir of [config.uploadsDir, config.inboxDir, config.libraryDir, config.cacheDir]) {
   fs.mkdirSync(dir, { recursive: true });
 }

@@ -116,6 +116,8 @@ function sanitizeSource(src) {
     out.title = media.title;
     out.duration = media.duration;
     out.hasSubtitles = media.hasSubtitles;
+    out.shared = media.shared;
+    out.play = media.play;
   } else {
     let url;
     try {

@@ -134,6 +134,7 @@ This builds both Mac versions, publishes a GitHub Release, and that's it. Every 
 - **Whoever opens a title shares it.** Open a Netflix episode or a YouTube video and everyone's app follows within ~2 seconds, paused, so you can press play together.
 - **Play, pause and seek** with the site's own controls (Netflix, YouTube) or ours (Library). It applies to everyone, and a pill shows who did it.
 - **Our Library:** upload any file (MKV, AVI, MOV, MP4…). The server converts it for smooth streaming and shows progress. Uploads survive Wi-Fi drops and resume. You can add `.srt` subtitles too.
+- **Already have a folder of movies on the server?** Point `SHARED_PATH` at it: everything in it appears in the library, streams without being copied or converted, and uploads land there (see [the guide](docs/GUIDE.md)).
 - **Folders:** organise the library by series, season or genre. Drag a video onto a folder, or use **⋯ → Move to folder…**. Deleting a folder never deletes videos.
 - **On the server's Wi-Fi?** Uploads go straight to its local address at full speed (`⚡ Local network`).
 - **No app? Use the browser.** The server is also a website: open its address and sign in. **Invite → Copy guest link** lets anyone join a room with just a name. Netflix stays desktop-only.

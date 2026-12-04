@@ -227,7 +227,8 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
       webbar.classList.add('hidden');
       divergedBar.classList.add('hidden');
       const p = ensureLocal();
-      p.load(source);
+      // Start the stream where the room is, not at 0 (matters for live streams).
+      p.load({ ...source, position: sync.state?.source ? Math.max(0, sync.expected()) : 0 });
       sync.setPlayer(p);
     } else if (IS_WEB) {
       webbar.classList.add('hidden');

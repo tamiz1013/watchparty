@@ -86,6 +86,13 @@ addColumn('users', 'is_guest', 'is_guest INTEGER NOT NULL DEFAULT 0');
 addColumn('users', 'guest_room', 'guest_room TEXT');
 addColumn('media', 'folder_id', 'folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL');
 addColumn('uploads', 'folder_id', 'folder_id TEXT');
+// Videos that live in the shared folder (streamed in place, never converted).
+addColumn('media', 'ext_path', 'ext_path TEXT');
+addColumn('media', 'ext_info', 'ext_info TEXT');
+addColumn('media', 'ext_mtime', 'ext_mtime INTEGER');
+addColumn('media', 'hidden', 'hidden INTEGER NOT NULL DEFAULT 0');
+addColumn('folders', 'ext_dir', 'ext_dir TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_media_ext_path ON media(ext_path) WHERE ext_path IS NOT NULL');
 
 export function newId(bytes = 9) {
   return crypto.randomBytes(bytes).toString('base64url');

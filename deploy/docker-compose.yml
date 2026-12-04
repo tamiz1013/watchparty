@@ -32,8 +32,10 @@ services:
       # apps on the server's Wi-Fi upload directly, list its LAN address, e.g.
       # LAN_URLS=http://192.168.1.20:4000 (and publish port 4000 below).
       LAN_URLS: ${LAN_URLS:-}
+      SHARED_DIR: ${SHARED_PATH:+/srv/shared}
     volumes:
       - ${DATA_PATH:-/srv/watchparty}:/srv/watchparty
+      - ${SHARED_PATH:-/srv/watchparty/shared}:/srv/shared
     expose:
       - "4000"
     # Uncomment to reach the app directly on :4000 without Caddy/HTTPS:

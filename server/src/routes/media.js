@@ -7,10 +7,12 @@ import { config } from '../config.js';
 import { db, newId } from '../db.js';
 import { requireAuth, requireMember } from '../auth.js';
 import { createMedia, isVideoFile, mediaEvents, srtToVtt, titleFromFilename } from '../media/processor.js';
+import { playbackInfo, safeJson, saveUploadToShared, scanShared, seekPoint, serveDirect, serveLive, sharedEnabled, sharedSubtitles } from '../media/shared.js';
 
 const listMedia = db.prepare(`
   SELECT m.*, u.display_name AS uploader_name
   FROM media m LEFT JOIN users u ON u.id = m.uploader_id
+  WHERE m.hidden = 0
   ORDER BY m.created_at DESC`);
 const getMedia = db.prepare(`
   SELECT m.*, u.display_name AS uploader_name
@@ -35,6 +37,10 @@ export function serializeMedia(row) {
     hasSubtitles: !!row.subtitle_file,
     error: row.error,
     folderId: row.folder_id || null,
+    // Videos from the server's shared folder are streamed in place; `play`
+    // tells the player which codecs it holds so it can pick how to play it.
+    shared: !!row.ext_path,
+    play: row.ext_path ? playbackInfo(row) : null,
     uploader: row.uploader_name ? { id: row.uploader_id, displayName: row.uploader_name } : null,
     createdAt: row.created_at,
   };
@@ -92,6 +98,13 @@ mediaRouter.delete('/:id', requireMember, (req, res) => {
   const row = getMedia.get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
   if (!canModify(req.user, row)) return res.status(403).json({ error: 'Only the uploader or an admin can delete this' });
+  if (row.ext_path) {
+    // Shared-folder videos are only taken out of the library; the file stays.
+    db.prepare('UPDATE media SET hidden = 1 WHERE id = ?').run(row.id);
+    fs.rmSync(path.join(config.cacheDir, 'thumbs', `${row.id}.jpg`), { force: true });
+    mediaEvents.emit('deleted', row.id);
+    return res.status(204).end();
+  }
   if (row.status === 'processing') return res.status(409).json({ error: 'Wait until processing finishes' });
   if (row.dir) fs.rmSync(path.join(config.libraryDir, row.dir), { recursive: true, force: true });
   if (row.source_file) fs.rmSync(row.source_file, { force: true });
@@ -101,30 +114,68 @@ mediaRouter.delete('/:id', requireMember, (req, res) => {
 });
 
 // Streaming: res.sendFile handles Range requests, so seeking is instant.
+mediaRouter.post('/rescan', requireMember, async (req, res) => {
+  if (!sharedEnabled()) return res.json({ added: 0, removed: 0, total: 0, enabled: false });
+  res.json({ ...(await scanShared()), enabled: true });
+});
+
 mediaRouter.get('/:id/stream', (req, res) => {
   const row = getMedia.get(req.params.id);
   if (!row || row.status !== 'ready') return res.status(404).json({ error: 'Not ready' });
+  if (row.ext_path) return serveDirect(req, res, row);
   res.sendFile(mediaPath(row, row.video_file), { headers: { 'Cache-Control': 'private, max-age=3600' } });
+});
+
+// Shared-folder videos the device cannot play as-is: repackaged or converted live.
+mediaRouter.get('/:id/seekpoint', async (req, res) => {
+  const row = getMedia.get(req.params.id);
+  if (!row?.ext_path || row.status !== 'ready') return res.status(404).json({ error: 'Not ready' });
+  try {
+    res.json({ start: await seekPoint(row, req.query.t, req.query.mode) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+mediaRouter.get('/:id/live', (req, res, next) => {
+  const row = getMedia.get(req.params.id);
+  if (!row?.ext_path || row.status !== 'ready') return res.status(404).json({ error: 'Not ready' });
+  serveLive(req, res, row).catch(next);
 });
 
 mediaRouter.get('/:id/thumb', (req, res) => {
   const row = getMedia.get(req.params.id);
   if (!row?.thumb_file) return res.status(404).end();
+  if (row.ext_path) return res.sendFile(path.join(config.cacheDir, 'thumbs', `${row.id}.jpg`), { headers: { 'Cache-Control': 'private, max-age=86400' } });
   res.sendFile(mediaPath(row, row.thumb_file), { headers: { 'Cache-Control': 'private, max-age=86400' } });
 });
 
-mediaRouter.get('/:id/subtitles', (req, res) => {
+mediaRouter.get('/:id/subtitles', async (req, res) => {
   const row = getMedia.get(req.params.id);
   if (!row?.subtitle_file) return res.status(404).end();
+  if (row.ext_path) {
+    try {
+      const vtt = await sharedSubtitles(row);
+      return vtt ? res.type('text/vtt').send(vtt) : res.status(404).end();
+    } catch {
+      return res.status(404).end();
+    }
+  }
   res.type('text/vtt').sendFile(mediaPath(row, row.subtitle_file));
 });
 
 // Upload a .srt or .vtt file as the subtitle track.
 mediaRouter.put('/:id/subtitles', requireMember, express.text({ type: () => true, limit: '5mb' }), (req, res) => {
   const row = getMedia.get(req.params.id);
-  if (!row?.dir) return res.status(404).json({ error: 'Not found' });
+  if (!row?.dir && !row?.ext_path) return res.status(404).json({ error: 'Not found' });
   const text = typeof req.body === 'string' ? req.body : '';
   if (!text.includes('-->')) return res.status(400).json({ error: 'That does not look like an SRT or VTT file' });
+  if (row.ext_path) {
+    fs.writeFileSync(path.join(config.cacheDir, 'subs', `${row.id}.vtt`), srtToVtt(text));
+    db.prepare("UPDATE media SET subtitle_file = 'shared', ext_info = ? WHERE id = ?").run(JSON.stringify({ ...safeJson(row.ext_info), sub: { cached: true } }), row.id);
+    mediaEvents.emit('changed', row.id);
+    return res.json({ item: getMediaById(row.id) });
+  }
   const file = 'subtitles.vtt';
   fs.mkdirSync(path.join(config.libraryDir, row.dir), { recursive: true });
   fs.writeFileSync(mediaPath(row, file), srtToVtt(text));
@@ -220,7 +271,9 @@ uploadRouter.patch('/:id', async (req, res) => {
   const staged = path.join(config.uploadsDir, `${row.id}${path.extname(row.filename).toLowerCase()}`);
   fs.renameSync(file, staged);
   const folderId = row.folder_id && getFolder.get(row.folder_id) ? row.folder_id : null;
-  const mediaId = createMedia({ title: row.title, sourceFile: staged, originalName: row.filename, uploaderId: req.user.id, folderId });
+  const mediaId = sharedEnabled()
+    ? saveUploadToShared(staged, { filename: row.filename, title: row.title, folderId, uploaderId: req.user.id })
+    : createMedia({ title: row.title, sourceFile: staged, originalName: row.filename, uploaderId: req.user.id, folderId });
   db.prepare('UPDATE uploads SET media_id = ? WHERE id = ?').run(mediaId, row.id);
   res.json({ received, mediaId });
 });

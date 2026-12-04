@@ -1,7 +1,64 @@
-import { h, icon, formatTime, PLAY_MARK } from '../ui.js';
-import { mediaUrl } from '../api.js';
+import { h, icon, formatTime, popupMenu, toast, PLAY_MARK } from '../ui.js';
+import { api, mediaUrl } from '../api.js';
+import { MseStream, streamMime } from './mse.js';
 
 const VOLUME_KEY = 'watchparty.volume';
+const QUALITY_KEY = 'watchparty.quality';
+const QUALITIES = [
+  { value: 'auto', label: 'Original' },
+  { value: 1080, label: '1080p' },
+  { value: 720, label: '720p' },
+  { value: 480, label: '480p' },
+];
+
+function mediaCanPlay(type) {
+  try {
+    if (window.MediaSource?.isTypeSupported?.(type)) return true;
+  } catch {
+    /* ignore */
+  }
+  return document.createElement('video').canPlayType(type) === 'probably';
+}
+
+/**
+ * How to play a video from the server's shared folder on this device:
+ *   direct     the file itself (range requests, instant seeking)
+ *   copy       repackaged live by the server (picture untouched)
+ *   transcode  converted live to H.264 (any device, any connection)
+ */
+export function choosePlayback(play, quality = 'auto') {
+  if (!play) return { mode: 'direct' };
+  const height = Math.min(play.height || 1080, 1080);
+  if (quality !== 'auto') return { mode: 'transcode', height: Math.min(Number(quality), play.height || 2160) };
+  const v = play.vcodec;
+  const videoOk =
+    (v === 'h264' && (play.bits || 8) <= 8) ||
+    (v === 'hevc' && mediaCanPlay(`video/mp4; codecs="${(play.bits || 8) > 8 ? 'hvc1.2.4.L153.B0' : 'hvc1.1.6.L153.B0'}"`)) ||
+    (v === 'vp9' && mediaCanPlay('video/webm; codecs="vp9"')) ||
+    (v === 'av1' && mediaCanPlay('video/mp4; codecs="av01.0.08M.08"'));
+  if (!videoOk) return { mode: 'transcode', height };
+  const audioOk = !play.acodec || ['aac', 'mp3'].includes(play.acodec) || (play.container === 'webm' && ['opus', 'vorbis'].includes(play.acodec));
+  const containerOk = play.container === 'mp4' || (play.container === 'webm' && ['vp9', 'av1'].includes(v));
+  if (containerOk && audioOk && !(v === 'hevc' && play.tag === 'hev1')) return { mode: 'direct' };
+  return { mode: 'copy' };
+}
+
+/** Minimal WebVTT parser: [{ start, end, text }] */
+function parseVtt(text) {
+  const cues = [];
+  const toSec = (t) => t.split(':').reduce((acc, part) => acc * 60 + parseFloat(part.replace(',', '.')), 0);
+  for (const block of text.replace(/\r/g, '').split(/\n{2,}/)) {
+    const lines = block.split('\n');
+    const i = lines.findIndex((l) => l.includes('-->'));
+    if (i < 0) continue;
+    const [a, b] = lines[i].split('-->');
+    const start = toSec(a.trim());
+    const end = toSec(b.trim().split(/\s+/)[0]);
+    const body = lines.slice(i + 1).join('\n').trim();
+    if (body && Number.isFinite(start) && Number.isFinite(end)) cues.push({ start, end, text: body });
+  }
+  return cues;
+}
 
 /**
  * Player for videos in our own library, streamed from the server with HTTP
@@ -15,6 +72,11 @@ export class LocalPlayer {
     this.stage = stage;
     this.cb = { onUserAction, onFullscreen };
     this.source = null;
+    this.offset = 0; // live streams start part-way through the movie
+    this.mode = 'direct';
+    this.quality = localStorage.getItem(QUALITY_KEY) || 'auto';
+    this.restarting = false;
+    this.cues = [];
 
     this.video = h('video', { crossOrigin: 'anonymous', preload: 'auto', playsInline: true });
     const saved = JSON.parse(localStorage.getItem(VOLUME_KEY) || '{"v":1,"m":false}');
@@ -41,6 +103,8 @@ export class LocalPlayer {
       this.renderVolume();
     });
     v.addEventListener('click', () => this.userToggle());
+    v.addEventListener('canplay', () => (this.restarting = false));
+    v.addEventListener('error', () => this.onVideoError());
     v.addEventListener('dblclick', () => this.cb.onFullscreen?.());
 
     // Hide cursor and controls after a moment of stillness.
@@ -77,8 +141,8 @@ export class LocalPlayer {
     e.tip = h('div.tip');
     e.seek = h('div.seek', h('div.track', e.buffered, e.played), e.knob, e.tip);
     e.playBtn = h('button.btn.icon', { title: 'Play / pause (space)', onclick: () => this.userToggle() });
-    e.back = h('button.btn.icon', { title: 'Back 10s (←)', onclick: () => this.userSeek(this.video.currentTime - 10) }, icon('back'));
-    e.fwd = h('button.btn.icon', { title: 'Forward 10s (→)', onclick: () => this.userSeek(this.video.currentTime + 10) }, icon('forward'));
+    e.back = h('button.btn.icon', { title: 'Back 10s (←)', onclick: () => this.userSeek(this.pos() - 10) }, icon('back'));
+    e.fwd = h('button.btn.icon', { title: 'Forward 10s (→)', onclick: () => this.userSeek(this.pos() + 10) }, icon('forward'));
     e.time = h('span.time', '0:00 / 0:00');
     e.title = h('div.now-title');
     e.muteBtn = h('button.btn.icon', { title: 'Mute (m)', onclick: () => (this.video.muted = !this.video.muted) });
@@ -94,6 +158,7 @@ export class LocalPlayer {
     });
     e.subsBtn = h('button.btn.icon.hidden', { title: 'Subtitles (c)', onclick: () => this.toggleSubtitles() }, icon('subtitles'));
     e.fsBtn = h('button.btn.icon', { title: 'Fullscreen (f)', onclick: () => this.cb.onFullscreen?.() }, icon('fullscreen'));
+    e.qualityBtn = h('button.btn.sm.ghost.quality.hidden', { title: 'Quality', onclick: (ev) => this.openQualityMenu(ev.currentTarget) }, 'Original');
 
     const pct = (ev) => {
       const r = e.seek.getBoundingClientRect();
@@ -102,7 +167,7 @@ export class LocalPlayer {
     e.seek.addEventListener('mousemove', (ev) => {
       const p = pct(ev);
       e.tip.style.left = `${p * 100}%`;
-      e.tip.textContent = formatTime(p * (this.video.duration || 0));
+      e.tip.textContent = formatTime(p * this.dur());
     });
     e.seek.addEventListener('mousedown', (ev) => {
       const move = (m) => {
@@ -114,7 +179,7 @@ export class LocalPlayer {
         window.removeEventListener('mousemove', move);
         window.removeEventListener('mouseup', up);
         this.scrubbing = false;
-        this.userSeek(pct(u) * (this.video.duration || 0));
+        this.userSeek(pct(u) * this.dur());
       };
       this.scrubbing = true;
       move(ev);
@@ -125,15 +190,24 @@ export class LocalPlayer {
     return h(
       'div.player-ui',
       e.seek,
-      h('div.controls', e.playBtn, e.back, e.fwd, e.time, e.title, e.subsBtn, e.muteBtn, e.volume, e.fsBtn)
+      h('div.controls', e.playBtn, e.back, e.fwd, e.time, e.title, e.qualityBtn, e.subsBtn, e.muteBtn, e.volume, e.fsBtn)
     );
+  }
+
+  /** Position in the movie (not in the current stream). */
+  pos() {
+    return this.offset + (this.video.currentTime || 0);
+  }
+  dur() {
+    return this.source?.duration || (Number.isFinite(this.video.duration) ? this.offset + this.video.duration : 0) || 0;
   }
 
   renderTime() {
     const v = this.video;
-    const d = v.duration || this.source?.duration || 0;
+    const d = this.dur();
+    const off = this.offset;
     if (!this.scrubbing) {
-      const p = d ? (v.currentTime / d) * 100 : 0;
+      const p = d ? (this.pos() / d) * 100 : 0;
       this.el.played.style.width = `${p}%`;
       this.el.knob.style.left = `${p}%`;
     }
@@ -142,9 +216,9 @@ export class LocalPlayer {
       for (let i = 0; i < v.buffered.length; i++) {
         if (v.buffered.start(i) <= v.currentTime + 1) end = Math.max(end, v.buffered.end(i));
       }
-      this.el.buffered.style.width = `${(end / d) * 100}%`;
+      this.el.buffered.style.width = `${((end + off) / d) * 100}%`;
     }
-    this.el.time.textContent = `${formatTime(v.currentTime)} / ${formatTime(d)}`;
+    this.el.time.textContent = `${formatTime(this.pos())} / ${formatTime(d)}`;
   }
 
   renderPlayState() {
@@ -170,28 +244,28 @@ export class LocalPlayer {
   userPlay() {
     this.flash('play');
     this.video.play().catch(() => {});
-    this.cb.onUserAction?.({ type: 'play', position: this.video.currentTime });
+    this.cb.onUserAction?.({ type: 'play', position: this.pos() });
   }
   userPause() {
     this.flash('pause');
     this.video.pause();
-    this.cb.onUserAction?.({ type: 'pause', position: this.video.currentTime });
+    this.cb.onUserAction?.({ type: 'pause', position: this.pos() });
   }
   userToggle() {
     this.video.paused ? this.userPlay() : this.userPause();
   }
   userSeek(t) {
-    const d = this.video.duration || this.source?.duration || 0;
+    const d = this.dur();
     const pos = Math.max(0, Math.min(d ? d - 0.5 : t, t));
-    this.video.currentTime = pos;
+    this.seek(pos);
     this.cb.onUserAction?.({ type: 'seek', position: pos });
   }
 
   handleKey(e) {
     const k = e.key.toLowerCase();
     if (k === ' ' || k === 'k') this.userToggle();
-    else if (k === 'arrowleft' || k === 'j') this.userSeek(this.video.currentTime - (k === 'j' ? 10 : 5));
-    else if (k === 'arrowright' || k === 'l') this.userSeek(this.video.currentTime + (k === 'l' ? 10 : 5));
+    else if (k === 'arrowleft' || k === 'j') this.userSeek(this.pos() - (k === 'j' ? 10 : 5));
+    else if (k === 'arrowright' || k === 'l') this.userSeek(this.pos() + (k === 'l' ? 10 : 5));
     else if (k === 'arrowup') this.video.volume = Math.min(1, this.video.volume + 0.05);
     else if (k === 'arrowdown') this.video.volume = Math.max(0, this.video.volume - 0.05);
     else if (k === 'm') this.video.muted = !this.video.muted;
@@ -202,10 +276,146 @@ export class LocalPlayer {
   }
 
   toggleSubtitles() {
-    const track = this.video.textTracks[0];
+    const track = this.subTrack;
     if (!track) return;
-    track.mode = track.mode === 'showing' ? 'hidden' : 'showing';
-    this.el.subsBtn.classList.toggle('active', track.mode === 'showing');
+    this.subsOn = track.mode !== 'showing';
+    track.mode = this.subsOn ? 'showing' : 'hidden';
+    this.el.subsBtn.classList.toggle('active', this.subsOn);
+  }
+
+  /** One text track for the player's lifetime; cues are shifted by the stream offset. */
+  renderCues() {
+    if (!this.subTrack) {
+      this.subTrack = this.video.addTextTrack('subtitles', 'Subtitles', 'en');
+      this.subTrack.mode = 'hidden';
+    }
+    const t = this.subTrack;
+    for (const c of [...(t.cues || [])]) t.removeCue(c);
+    for (const c of this.cues) {
+      if (c.end <= this.offset) continue;
+      try {
+        t.addCue(new VTTCue(Math.max(0, c.start - this.offset), c.end - this.offset, c.text));
+      } catch {
+        /* skip malformed cue */
+      }
+    }
+    t.mode = this.subsOn ? 'showing' : 'hidden';
+  }
+
+  async loadSubtitles(source) {
+    this.cues = [];
+    this.renderCues();
+    if (!source.hasSubtitles) return this.el.subsBtn.classList.add('hidden');
+    this.el.subsBtn.classList.remove('hidden');
+    try {
+      const res = await fetch(mediaUrl(source.mediaId, 'subtitles'));
+      if (!res.ok || this.source?.mediaId !== source.mediaId) return;
+      this.cues = parseVtt(await res.text());
+      if (this.subsOn === undefined) this.subsOn = true;
+      this.el.subsBtn.classList.toggle('active', this.subsOn);
+      this.renderCues();
+    } catch {
+      /* subtitles are optional */
+    }
+  }
+
+  liveUrl(start) {
+    const q = this.mode === 'transcode' ? `&h=${this.height || 1080}` : '';
+    return `${mediaUrl(this.source.mediaId, 'live')}&mode=${this.mode}&start=${start.toFixed(3)}${q}`;
+  }
+
+  seekPointFor(t) {
+    if (this.mode !== 'copy') return Promise.resolve(t);
+    if (t < 0.5) return Promise.resolve(0);
+    return api(`/api/media/${this.source.mediaId}/seekpoint?t=${t.toFixed(3)}&mode=copy`).then((r) => r.start);
+  }
+
+  /** (Re)start playback at `t` seconds into the movie. */
+  async startAt(t, { play } = {}) {
+    const v = this.video;
+    const seq = (this.loadSeq = (this.loadSeq || 0) + 1);
+    const wasPlaying = play ?? !v.paused;
+    this.loading.classList.remove('hidden');
+    this.mse?.destroy();
+    this.mse = null;
+    this.offset = 0;
+    if (this.mode === 'direct') {
+      v.src = mediaUrl(this.source.mediaId, 'stream');
+      v.load();
+      if (t > 0) v.currentTime = t;
+    } else {
+      const mime = streamMime(this.source.play, this.mode);
+      if (MseStream.supported(mime)) {
+        // Live stream fed through Media Source: real timeline, instant seeks.
+        this.restarting = true;
+        const mse = new MseStream(v, {
+          mime,
+          duration: this.source.duration,
+          urlFor: (start) => this.liveUrl(start),
+          seekPoint: (x) => this.seekPointFor(x),
+          onError: (err) => toast(err.message, 'error', 6000),
+        });
+        this.mse = mse;
+        await mse.open();
+        if (seq !== this.loadSeq) return mse.destroy();
+        await mse.seek(t);
+      } else {
+        // No Media Source (old browsers): a plain converted stream from t.
+        this.mode = 'transcode';
+        this.height ||= 720;
+        this.restarting = true;
+        this.offset = Math.max(0, t);
+        v.src = this.liveUrl(this.offset);
+        v.load();
+      }
+    }
+    if (seq !== this.loadSeq) return;
+    this.renderCues();
+    this.renderTime();
+    if (wasPlaying) v.play().catch(() => {});
+  }
+
+  updateQualityButton() {
+    const shared = !!this.source?.play;
+    this.el.qualityBtn.classList.toggle('hidden', !shared);
+    if (!shared) return;
+    const p = this.source.play;
+    const label = this.quality === 'auto' ? (p.height >= 2000 ? '4K' : p.height >= 1000 ? 'HD' : 'Original') : `${this.quality}p`;
+    this.el.qualityBtn.textContent = label;
+    this.el.qualityBtn.title = `Quality: ${this.quality === 'auto' ? 'original' : this.quality + 'p'}${this.mode === 'transcode' ? ' (converted live by the server)' : ''}`;
+  }
+
+  openQualityMenu(anchor) {
+    const p = this.source?.play;
+    popupMenu(
+      anchor,
+      QUALITIES.filter((q) => q.value === 'auto' || q.value <= Math.max(480, p?.height || 1080)).map((q) => ({
+        label: `${q.label}${String(this.quality) === String(q.value) ? '  ✓' : ''}${q.value === 'auto' && p?.height >= 2000 ? ' (4K)' : ''}`,
+        onClick: () => this.setQuality(q.value),
+      }))
+    );
+  }
+
+  setQuality(value) {
+    this.quality = String(value);
+    localStorage.setItem(QUALITY_KEY, this.quality);
+    const choice = choosePlayback(this.source.play, this.quality);
+    this.mode = choice.mode;
+    this.height = choice.height;
+    this.fellBack = false;
+    this.updateQualityButton();
+    this.startAt(this.pos());
+  }
+
+  /** The device could not play it after all: let the server convert it. */
+  onVideoError() {
+    if (!this.source?.play || this.mode === 'transcode' || this.fellBack) return;
+    this.fellBack = true;
+    this.mode = 'transcode';
+    this.height = Math.min(this.source.play.height || 1080, 1080);
+    this.updateQualityButton();
+    toast('This device cannot play that format, so the server is converting it for you', 'info', 5000);
+    this.startAt(this.pos(), { play: !this.video.paused || this.wantPlay });
   }
 
   async load(source) {
@@ -216,41 +426,44 @@ export class LocalPlayer {
     this.source = source;
     const v = this.video;
     v.replaceChildren();
-    v.src = mediaUrl(source.mediaId, 'stream');
-    if (source.hasSubtitles) {
-      v.append(h('track', { kind: 'subtitles', label: 'Subtitles', srclang: 'en', src: mediaUrl(source.mediaId, 'subtitles'), default: true }));
-      this.el.subsBtn.classList.remove('hidden');
-      this.el.subsBtn.classList.add('active');
-    } else {
-      this.el.subsBtn.classList.add('hidden');
-    }
+    const choice = choosePlayback(source.play, this.quality);
+    this.mode = choice.mode;
+    this.height = choice.height;
+    this.fellBack = false;
+    this.offset = 0;
+    this.updateQualityButton();
+    this.loadSubtitles(source);
     this.el.title.textContent = source.title;
     if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: source.title, artist: 'WatchParty' });
-    this.loading.classList.remove('hidden');
-    v.load();
+    this.startAt(source.position || 0, { play: false });
     this.renderPlayState();
   }
 
   getState() {
     const v = this.video;
     return {
-      ready: v.readyState >= 1,
-      time: v.currentTime,
+      ready: v.readyState >= 1 && !this.restarting,
+      time: this.pos(),
       paused: v.paused,
-      duration: v.duration,
+      duration: this.dur() || v.duration,
       buffering: !v.paused && v.readyState < 3,
       ad: false,
     };
   }
 
   play() {
+    this.wantPlay = true;
     return this.video.play().catch(() => {});
   }
   pause() {
+    this.wantPlay = false;
     this.video.pause();
   }
   seek(t) {
-    this.video.currentTime = Math.max(0, t);
+    t = Math.max(0, t);
+    if (this.mode === 'direct') this.video.currentTime = t;
+    else if (this.mse) this.mse.seek(t);
+    else if (Math.abs(t - this.pos()) > 1) this.startAt(t, { play: this.wantPlay ?? !this.video.paused });
   }
   setRate(r) {
     if (Math.abs(this.video.playbackRate - r) > 0.001) this.video.playbackRate = r;
@@ -258,6 +471,9 @@ export class LocalPlayer {
   setVolumeScale() {}
 
   destroy() {
+    this.loadSeq = (this.loadSeq || 0) + 1;
+    this.mse?.destroy();
+    this.mse = null;
     this.video.pause();
     this.video.removeAttribute('src');
     this.video.load();

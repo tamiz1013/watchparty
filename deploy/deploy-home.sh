@@ -4,6 +4,7 @@
 #   npm run deploy             # uses deploy/home.env (git-ignored), e.g.:
 #                                  TARGET=me@100.64.0.10
 #                                  DIR=apps/watchparty
+#                                  SHARED_PATH=/home/me/media/downloads   (optional)
 #   TARGET=me@host DIR=apps/watchparty bash deploy/deploy-home.sh
 #
 # Touches only $DIR on the server: copies the code, creates .env with fresh
@@ -26,7 +27,7 @@ rsync -az --delete \
   "$ROOT/" "${TARGET}:~/${DIR}/"
 
 echo "▸ Building and starting the container"
-ssh "$TARGET" "DIR=${DIR} bash -s" <<'REMOTE'
+ssh "$TARGET" "DIR=${DIR} SHARED_PATH='${SHARED_PATH:-}' bash -s" <<'REMOTE'
 set -euo pipefail
 cd ~/"$DIR"/deploy
 if [[ ! -f .env ]]; then
@@ -44,7 +45,12 @@ MAX_UPLOAD_GB=20
 EOF
   echo "  created deploy/.env with new secrets"
 fi
-mkdir -p data/data data/media/library data/inbox
+if [[ -n "${SHARED_PATH:-}" ]]; then
+  # Folder of existing videos to mirror into the library (kept in .env).
+  [[ -d "$SHARED_PATH" ]] || { echo "  SHARED_PATH $SHARED_PATH does not exist"; exit 1; }
+  if grep -q '^SHARED_PATH=' .env; then sed -i "s#^SHARED_PATH=.*#SHARED_PATH=${SHARED_PATH}#" .env; else echo "SHARED_PATH=${SHARED_PATH}" >> .env; fi
+fi
+mkdir -p data/data data/media/library data/inbox data/shared
 docker compose -f docker-compose.home.yml up -d --build
 for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:4000/api/health >/dev/null 2>&1 && break; sleep 2; done
 curl -fsS http://127.0.0.1:4000/api/health >/dev/null && echo "  health: OK" || { echo "  health: FAILED"; docker compose -f docker-compose.home.yml logs --tail 40 app; exit 1; }
@@ -56,7 +62,12 @@ echo " WatchParty is running on the server"
 echo "  Tailnet address : http://${TS_IP:-<tailscale-ip>}:4000"
 echo "  Same Wi-Fi      : ${LAN:-<none found>}   (browser or app; uploads go at LAN speed)"
 echo "  Invite code     : $(grep ^INVITE_CODE= .env | cut -d= -f2)"
-echo "  Big files       : copy into ~/$DIR/deploy/data/inbox/  (sub-folders become library folders)"
+SP=$(grep ^SHARED_PATH= .env | cut -d= -f2)
+if [[ -n "$SP" ]]; then
+  echo "  Library folder  : $SP  (anything in it is in the library; uploads land there)"
+else
+  echo "  Big files       : copy into ~/$DIR/deploy/data/inbox/  (sub-folders become library folders)"
+fi
 echo "  Logs            : cd ~/$DIR/deploy && docker compose -f docker-compose.home.yml logs -f"
 echo "────────────────────────────────────────────"
 REMOTE

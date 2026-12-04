@@ -32,6 +32,23 @@ export function openLibrary({ onPlay } = {}) {
   };
 
   const grid = h('div.media-grid');
+  // Shown when the server mirrors a folder of its own (e.g. its downloads).
+  const rescanBtn = h('button.btn.icon.hidden', {
+    title: 'Look for new files in the server folder',
+    onclick: async () => {
+      rescanBtn.disabled = true;
+      try {
+        const r = await api('/api/media/rescan', { method: 'POST' });
+        toast(r.added || r.removed ? `Found ${r.added} new, ${r.removed} removed` : 'Library is up to date', 'success', 2500);
+        await load();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        rescanBtn.disabled = false;
+      }
+    },
+  }, icon('reload'));
+  if (isMember) api('/api/info').then((info) => rescanBtn.classList.toggle('hidden', !info.sharedFolder)).catch(() => {});
   const crumbs = h('div.crumbs');
   const bodyEl = h('div.drawer-body');
   const dropzone = h('div.dropzone.hidden', 'Drop videos to upload to the group');
@@ -55,6 +72,7 @@ export function openLibrary({ onPlay } = {}) {
       h('div.stack', { style: { gap: '0' } }, h('h2', 'Our Library ', countEl), h('div.hint', isMember ? 'Anyone can upload — everyone can watch. MKV, AVI, MOV are converted automatically.' : 'Everything your friends have shared. Pick something to watch together.')),
       h('div.grow'),
       search,
+      rescanBtn,
       isMember ? h('button.btn', { onclick: () => newFolder() }, icon('folderPlus'), 'New folder') : null,
       isMember ? h('button.btn.primary', { onclick: () => fileInput.click() }, icon('upload'), 'Upload') : null,
       h('button.btn.icon.ghost', { title: 'Close (Esc)', onclick: () => close() }, icon('x')),
@@ -106,14 +124,14 @@ export function openLibrary({ onPlay } = {}) {
     } else {
       const pct = Math.round((m.progress || 0) * 100);
       thumb.append(
-        h('div.processing', h('div.spinner', { style: { width: '28px', height: '28px' } }), h('span', m.status === 'queued' ? 'Waiting to convert…' : `Converting for streaming… ${pct}%`), h('div.progress', { style: { width: '140px' } }, h('div', { style: { width: `${pct}%` } })))
+        h('div.processing', h('div.spinner', { style: { width: '28px', height: '28px' } }), h('span', m.shared ? 'Reading the file…' : m.status === 'queued' ? 'Waiting to convert…' : `Converting for streaming… ${pct}%`), h('div.progress', { style: { width: '140px' } }, h('div', { style: { width: `${pct}%` } })))
       );
     }
     const canEdit = isMember && (session.user?.isAdmin || m.uploader?.id === session.user?.id);
     const menu = [];
     if (canEdit) menu.push({ label: 'Rename', icon: 'edit', onClick: () => rename(m) });
     if (isMember) menu.push({ label: 'Move to folder…', icon: 'move', onClick: () => moveMedia(m) });
-    if (canEdit) menu.push({ label: 'Add subtitles (.srt / .vtt)', icon: 'subtitles', onClick: () => addSubtitles(m) }, '-', { label: 'Delete from library', icon: 'trash', danger: true, onClick: () => remove(m) });
+    if (canEdit) menu.push({ label: 'Add subtitles (.srt / .vtt)', icon: 'subtitles', onClick: () => addSubtitles(m) }, '-', { label: m.shared ? 'Remove from library' : 'Delete from library', icon: 'trash', danger: true, onClick: () => remove(m) });
     const meta = [m.height ? `${m.height}p` : null, m.size ? formatBytes(m.size) : null].filter(Boolean).join(' · ');
     return h(
       'div.media-card',
@@ -121,7 +139,7 @@ export function openLibrary({ onPlay } = {}) {
       h(
         'div.info',
         h('div.t', { title: m.title }, m.title),
-        h('div.s', m.uploader ? `by ${m.uploader.displayName}` : 'Imported', meta && h('span', '·'), meta, m.hasSubtitles && h('span.tag', 'CC')),
+        h('div.s', m.uploader ? `by ${m.uploader.displayName}` : m.shared ? 'On the server' : 'Imported', meta && h('span', '·'), meta, m.height >= 2000 && h('span.tag.src', '4K'), m.hasSubtitles && h('span.tag', 'CC')),
         h(
           'div.actions',
           m.status === 'ready' && onPlay ? h('button.btn.sm.primary', { onclick: () => play(m) }, icon('play'), 'Watch together') : null,
@@ -397,10 +415,13 @@ export function openLibrary({ onPlay } = {}) {
   }
 
   async function remove(m) {
-    if (!(await confirmDialog({ title: `Delete “${m.title}”?`, description: 'It will be removed from the server for everyone. This cannot be undone.', confirm: 'Delete', danger: true }))) return;
+    const ask = m.shared
+      ? { title: `Remove “${m.title}” from the library?`, description: 'Nobody will see it in the library any more. The file itself stays in the server’s folder.', confirm: 'Remove', danger: true }
+      : { title: `Delete “${m.title}”?`, description: 'It will be removed from the server for everyone. This cannot be undone.', confirm: 'Delete', danger: true };
+    if (!(await confirmDialog(ask))) return;
     try {
       await api(`/api/media/${m.id}`, { method: 'DELETE' });
-      toast('Deleted', 'success');
+      toast(m.shared ? 'Removed from the library' : 'Deleted', 'success');
     } catch (err) {
       toast(err.message, 'error');
     }
