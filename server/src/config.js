@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 const env = process.env;
 
@@ -30,6 +32,31 @@ function list(value) {
     .filter(Boolean);
 }
 
+/**
+ * Addresses on the local network (Wi-Fi / Ethernet) where this server can be
+ * reached. Apps on the same network upload straight to these, at LAN speed.
+ * LAN_URLS=auto (default) reads the network interfaces; this sees the real
+ * LAN address when the container uses host networking.
+ */
+function lanUrls(port) {
+  const setting = (env.LAN_URLS ?? 'auto').trim();
+  if (setting && setting !== 'auto') return list(setting);
+  if (!setting) return [];
+  const urls = [];
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    if (/^(docker|br-|veth|virbr|tailscale|utun|lo|zt|tun|wg)/i.test(name)) continue;
+    for (const a of addrs || []) {
+      if (a.family !== 'IPv4' || a.internal) continue;
+      const [x, y] = a.address.split('.').map(Number);
+      const isPrivate = x === 10 || (x === 192 && y === 168) || (x === 172 && y >= 16 && y <= 31);
+      if (isPrivate) urls.push(`http://${a.address}:${port}`);
+    }
+  }
+  return urls;
+}
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
 export const config = {
   serverName: env.SERVER_NAME || 'WatchParty',
   port: Number(env.PORT || 4000),
@@ -55,6 +82,17 @@ export const config = {
   transcodePreset: env.TRANSCODE_PRESET || 'veryfast',
   maxUploadBytes: Number(env.MAX_UPLOAD_GB || 50) * 1024 ** 3,
   maxChunkBytes: 100 * 1024 * 1024,
+
+  // Guests: anyone with a room link can join that room with just a name.
+  allowGuests: env.ALLOW_GUESTS !== 'false',
+  guestTokenTtl: '7d',
+
+  // The browser version of the app (same files as the desktop renderer).
+  webDir: path.resolve(env.WEB_DIR || path.join(here, '..', '..', 'desktop', 'src', 'renderer')),
+
+  get lanUrls() {
+    return lanUrls(this.port);
+  },
 
   // WebRTC (voice). STUN is always offered; TURN when configured.
   stunUrls: list(env.STUN_URLS || 'stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302'),

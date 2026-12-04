@@ -1,4 +1,4 @@
-import { api, connectSocket, disconnectSocket, normalizeServer, session } from './api.js';
+import { api, connectSocket, disconnectSocket, normalizeServer, session, IS_WEB } from './api.js';
 import { toast } from './ui.js';
 import { renderAuth } from './views/auth.js';
 import { renderLobby } from './views/lobby.js';
@@ -38,26 +38,48 @@ function signOut() {
 }
 
 function showAuth(prefill) {
-  show(() => renderAuth(root, { prefill, onSignedIn: () => start() }));
+  setPath(prefill?.guestRoom ? `/join/${prefill.guestRoom}` : '/');
+  show(() =>
+    renderAuth(root, {
+      prefill,
+      onSignedIn: (roomId) => {
+        if (roomId) pendingRoom = roomId;
+        start();
+      },
+    })
+  );
+}
+
+/** Browser version: keep the address bar meaningful (and shareable). */
+function setPath(path) {
+  if (IS_WEB && location.pathname !== path) history.replaceState(null, '', path);
 }
 
 function showLobby() {
+  setPath('/');
   show(() => renderLobby(root, { onEnterRoom: showRoom, onSettings: settings }));
 }
 
 function showRoom(roomId) {
+  setPath(`/room/${roomId}`);
   show(() => renderRoom(root, { roomId, onLeave: showLobby, onSettings: settings }));
 }
 
 async function start() {
-  if (!session.server || !session.token) return showAuth();
+  if (!session.server || !session.token) return showAuth(pendingRoom ? { guestRoom: pendingRoom } : undefined);
   try {
     const { user } = await api('/api/auth/me');
     session.user = user;
     session.save();
   } catch (err) {
-    if (err.status === 401) return showAuth();
+    if (err.status === 401) return showAuth(pendingRoom ? { guestRoom: pendingRoom } : undefined);
     toast(`${err.message} Showing your last session — it will reconnect automatically.`, 'error', 6000);
+  }
+  // A guest belongs to one room: a link to another room means joining it as a new guest.
+  if (session.user?.isGuest && pendingRoom && pendingRoom !== session.user.guestRoom) {
+    const guestRoom = pendingRoom;
+    signOutQuiet();
+    return showAuth({ guestRoom });
   }
   connectSocket();
   if (pendingRoom) {
@@ -65,6 +87,7 @@ async function start() {
     pendingRoom = null;
     return showRoom(id);
   }
+  if (session.user?.isGuest && session.user.guestRoom) return showRoom(session.user.guestRoom);
   showLobby();
 }
 
@@ -114,5 +137,11 @@ window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', (e) => e.preventDefault());
 
 session.load();
-initUpdates();
+if (IS_WEB) {
+  // /join/<room> (guest link) or /room/<room> (after a refresh)
+  const m = location.pathname.match(/^\/(join|room)\/([\w-]+)/);
+  if (m) pendingRoom = m[2];
+} else {
+  initUpdates();
+}
 start();

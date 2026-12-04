@@ -10,7 +10,7 @@ const getUserByName = db.prepare('SELECT * FROM users WHERE username = ?');
 const countUsers = db.prepare('SELECT COUNT(*) AS n FROM users');
 
 export function signToken(user) {
-  return jwt.sign({ sub: user.id }, config.jwtSecret, { expiresIn: config.tokenTtl });
+  return jwt.sign({ sub: user.id }, config.jwtSecret, { expiresIn: user.is_guest ? config.guestTokenTtl : config.tokenTtl });
 }
 
 /** Returns the user row for a token, or null. */
@@ -36,6 +36,12 @@ export function requireAuth(req, res, next) {
   const user = verifyToken(tokenFrom(req));
   if (!user) return res.status(401).json({ error: 'Not signed in' });
   req.user = user;
+  next();
+}
+
+/** Full members only: guests can watch, chat and talk, but not manage. */
+export function requireMember(req, res, next) {
+  if (req.user?.is_guest) return res.status(403).json({ error: 'Guests cannot do this. Ask for an invite code to create a full account.' });
   next();
 }
 
@@ -85,7 +91,7 @@ authRouter.post('/login', async (req, res) => {
   const { username, password } = req.body || {};
   const user = getUserByName.get(String(username || ''));
   // Always run bcrypt so timing does not reveal which usernames exist.
-  const ok = await bcrypt.compare(String(password || ''), user?.password_hash || DUMMY_HASH);
+  const ok = await bcrypt.compare(String(password || ''), user && !user.is_guest ? user.password_hash : DUMMY_HASH);
   if (!user || !ok) return res.status(401).json({ error: 'Wrong username or password' });
   res.json({ token: signToken(user), user: publicUser(user) });
 });
@@ -102,6 +108,7 @@ authRouter.patch('/me', requireAuth, async (req, res) => {
     db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(name, req.user.id);
   }
   if (password !== undefined) {
+    if (req.user.is_guest) return res.status(403).json({ error: 'Guests have no password' });
     if (!(await bcrypt.compare(String(currentPassword || ''), req.user.password_hash))) {
       return res.status(403).json({ error: 'Current password is wrong' });
     }
@@ -111,8 +118,42 @@ authRouter.patch('/me', requireAuth, async (req, res) => {
   res.json({ user: publicUser(getUser.get(req.user.id)) });
 });
 
+// Guest join: just a name and a room link. The guest can only enter that room.
+const guestHits = new Map(); // ip -> [timestamps]
+authRouter.post('/guest', (req, res) => {
+  if (!config.allowGuests) return res.status(403).json({ error: 'Guest access is turned off on this server' });
+  const ip = req.ip || 'unknown';
+  const recent = (guestHits.get(ip) || []).filter((t) => Date.now() - t < 3600e3);
+  if (recent.length >= 30) return res.status(429).json({ error: 'Too many guest joins from this network. Try again later.' });
+  guestHits.set(ip, [...recent, Date.now()]);
+
+  const name = String(req.body?.displayName || '').trim().replace(/\s+/g, ' ').slice(0, 32);
+  if (name.length < 2) return res.status(400).json({ error: 'Enter your name (at least 2 characters)' });
+  const roomId = String(req.body?.roomId || '').trim();
+  const room = db.prepare('SELECT id, name FROM rooms WHERE id = ?').get(roomId);
+  if (!room) return res.status(404).json({ error: 'That room link is not valid (the room may have been deleted)' });
+
+  const id = newId();
+  const user = {
+    id,
+    username: `guest_${id.slice(0, 8)}`,
+    display_name: name,
+    password_hash: '!guest',
+    color: pickColor(name.toLowerCase() + id),
+    is_admin: 0,
+    is_guest: 1,
+    guest_room: room.id,
+    created_at: Date.now(),
+  };
+  db.prepare(
+    `INSERT INTO users (id, username, display_name, password_hash, color, is_admin, is_guest, guest_room, created_at)
+     VALUES (@id, @username, @display_name, @password_hash, @color, @is_admin, @is_guest, @guest_room, @created_at)`
+  ).run(user);
+  res.status(201).json({ token: signToken(user), user: publicUser(user), room });
+});
+
 /** Admins can read the invite code to pass it on to friends. */
-authRouter.get('/invite', requireAuth, (req, res) => {
+authRouter.get('/invite', requireAuth, requireMember, (req, res) => {
   if (!req.user.is_admin) return res.status(403).json({ error: 'Only the admin can see the invite code' });
   res.json({ inviteCode: config.inviteCode });
 });

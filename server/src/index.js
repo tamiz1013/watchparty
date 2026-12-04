@@ -1,11 +1,14 @@
 import express from 'express';
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
 import cors from 'cors';
 import { Server } from 'socket.io';
 import { config } from './config.js';
 import { db } from './db.js';
 import { authRouter } from './auth.js';
-import { mediaRouter, uploadRouter, cleanStaleUploads } from './routes/media.js';
+import { mediaRouter, uploadRouter, folderRouter, cleanStaleUploads } from './routes/media.js';
 import { attachRealtime, roomsRouter } from './realtime.js';
 import { resumePending, watchInbox } from './media/processor.js';
 
@@ -22,23 +25,60 @@ app.use((req, res, next) => {
 });
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
+const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 app.get('/api/info', (req, res) => {
-  res.json({ name: config.serverName, version: '1.0.0', registration: 'invite' });
+  res.json({
+    name: config.serverName,
+    version: pkg.version,
+    registration: 'invite',
+    guests: config.allowGuests,
+    // Addresses on the server's own network: apps there upload at LAN speed.
+    lanUrls: config.lanUrls,
+  });
+});
+
+// What a guest link shows before joining: just the room's name.
+app.get('/api/public/rooms/:id', (req, res) => {
+  const row = db.prepare('SELECT id, name FROM rooms WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'This room does not exist (any more)' });
+  res.json({ id: row.id, name: row.name, guests: config.allowGuests });
 });
 
 app.use('/api/auth', express.json({ limit: '64kb' }), authRouter);
 app.use('/api/rooms', express.json({ limit: '64kb' }), roomsRouter);
 app.use('/api/media', express.json({ limit: '64kb' }), mediaRouter);
+app.use('/api/folders', express.json({ limit: '64kb' }), folderRouter);
 app.use('/api/uploads', uploadRouter);
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
-app.get('/', (req, res) => {
-  res.type('html').send(`<!doctype html><meta charset="utf-8"><title>${config.serverName}</title>
-<style>body{font:16px system-ui;background:#0b0b10;color:#e7e7ee;display:grid;place-items:center;height:100vh;margin:0}
-main{max-width:520px;text-align:center}code{background:#1b1b24;padding:2px 6px;border-radius:6px}</style>
-<main><h1>🎬 ${config.serverName} server is running</h1>
-<p>Open the WatchParty desktop app and use this address as the server:</p>
-<p><code>${req.protocol}://${req.get('host')}</code></p></main>`);
-});
+/*
+ * The browser version: the very same UI as the desktop app, served from here.
+ * Open http(s)://<server>/ in any browser, or a guest link /join/<room>.
+ */
+const require = createRequire(import.meta.url);
+let socketIoEsm = null;
+try {
+  socketIoEsm = path.join(path.dirname(require.resolve('socket.io-client/package.json')), 'dist', 'socket.io.esm.min.js');
+} catch {
+  try {
+    socketIoEsm = path.join(path.dirname(require.resolve('socket.io/package.json')), 'client-dist', 'socket.io.esm.min.js');
+  } catch {
+    /* web client unavailable */
+  }
+}
+const webIndex = path.join(config.webDir, 'index.html');
+const hasWeb = fs.existsSync(webIndex);
+if (socketIoEsm && fs.existsSync(socketIoEsm)) {
+  app.get('/node_modules/socket.io-client/dist/socket.io.esm.min.js', (req, res) => res.sendFile(socketIoEsm, { maxAge: '1d' }));
+}
+if (hasWeb) {
+  app.use(express.static(config.webDir, { index: false, maxAge: 0 }));
+  // Deep paths (/join/<room>) need a base so relative asset URLs still resolve.
+  const page = () => fs.readFileSync(webIndex, 'utf8').replace('<head>', '<head>\n    <base href="/" />');
+  app.get(['/', '/join/:roomId', '/room/:roomId'], (req, res) => res.type('html').set('Cache-Control', 'no-cache').send(page()));
+} else {
+  app.get('/', (req, res) => res.type('text').send(`${config.serverName} server is running. Use the WatchParty app to connect.`));
+}
 
 app.use((err, req, res, _next) => {
   console.error('[http]', err);
@@ -67,6 +107,8 @@ server.listen(config.port, config.host, () => {
   const users = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
   console.log(`[watchparty] ${config.serverName} listening on http://${config.host}:${config.port}`);
   console.log(`[watchparty] data: ${config.dataDir}`);
+  console.log(`[watchparty] web app: ${hasWeb ? 'enabled' : 'not found at ' + config.webDir}`);
+  if (config.lanUrls.length) console.log(`[watchparty] local network: ${config.lanUrls.join(', ')}`);
   if (users === 0) console.log(`[watchparty] no accounts yet — the first person to register becomes admin. Invite code: ${config.inviteCode}`);
   if (!config.turnUrls.length) console.log('[watchparty] TURN not configured: voice may fail for friends behind strict NAT');
 });

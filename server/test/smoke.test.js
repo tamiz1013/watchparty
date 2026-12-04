@@ -183,3 +183,92 @@ test('resumable upload → automatic conversion → range streaming → subtitle
   // only uploader/admin can delete; admin can
   assert.equal((await api(`/api/media/${mediaId}`, { token: alice.token, method: 'DELETE' })).status, 204);
 });
+
+test('folders: create, nest, move videos, delete keeps videos; inbox sub-folders', { timeout: 60000 }, async () => {
+  const f1 = await api('/api/folders', { token: bob.token, method: 'POST', body: { name: 'Anime' } });
+  assert.equal(f1.status, 201);
+  const f2 = await api('/api/folders', { token: alice.token, method: 'POST', body: { name: 'Naruto', parentId: f1.data.item.id } });
+  assert.equal(f2.data.item.parentId, f1.data.item.id);
+  // a folder cannot be moved inside its own child
+  assert.equal((await api(`/api/folders/${f1.data.item.id}`, { token: bob.token, method: 'PATCH', body: { parentId: f2.data.item.id } })).status, 400);
+  // uploads can target a folder; unknown folders are refused
+  assert.equal((await api('/api/uploads', { token: bob.token, method: 'POST', body: { filename: 'a.mp4', size: 10, folderId: 'nope' } })).status, 400);
+  const up = await api('/api/uploads', { token: bob.token, method: 'POST', body: { filename: 'a.mp4', size: 10, folderId: f2.data.item.id } });
+  assert.equal(up.status, 201);
+  await api(`/api/uploads/${up.data.id}`, { token: bob.token, method: 'DELETE' });
+
+  // Files dropped into inbox/Movies/Comedy/ land in the folder Movies › Comedy
+  const src = path.join(DATA, 'clip.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', src]);
+  const inboxDir = path.join(DATA, 'inbox', 'Movies', 'Comedy');
+  fs.mkdirSync(inboxDir, { recursive: true });
+  fs.copyFileSync(src, path.join(inboxDir, 'Funny.Clip.mp4'));
+  let media;
+  for (let i = 0; i < 120 && !media; i++) {
+    await sleep(500);
+    media = (await api('/api/media', { token: alice.token })).data.items.find((m) => m.title === 'Funny Clip');
+  }
+  assert.ok(media, 'inbox file was imported');
+  const folders = (await api('/api/folders', { token: bob.token })).data.items;
+  const movies = folders.find((f) => f.name === 'Movies' && !f.parentId);
+  const comedy = folders.find((f) => f.name === 'Comedy' && f.parentId === movies?.id);
+  assert.ok(comedy);
+  assert.equal(media.folderId, comedy.id);
+
+  // move the video, then delete its folder: the video moves up, not away
+  assert.equal((await api(`/api/media/${media.id}`, { token: bob.token, method: 'PATCH', body: { folderId: f2.data.item.id } })).status, 200);
+  assert.equal((await api(`/api/folders/${f2.data.item.id}`, { token: bob.token, method: 'DELETE' })).status, 204);
+  const after = (await api(`/api/media/${media.id}`, { token: bob.token })).data.item;
+  assert.equal(after.folderId, f1.data.item.id);
+});
+
+test('guests join one room with just a name and cannot change the library', async () => {
+  const other = await api('/api/rooms', { token: alice.token, method: 'POST', body: { name: 'Private' } });
+  assert.equal((await api(`/api/public/rooms/${roomId}`)).data.name, 'Movie night');
+  assert.equal((await api('/api/public/rooms/nope')).status, 404);
+  assert.equal((await api('/api/auth/guest', { method: 'POST', body: { displayName: '', roomId } })).status, 400);
+  assert.equal((await api('/api/auth/guest', { method: 'POST', body: { displayName: 'Sam', roomId: 'nope' } })).status, 404);
+  const g = await api('/api/auth/guest', { method: 'POST', body: { displayName: 'Sam', roomId } });
+  assert.equal(g.status, 201);
+  assert.equal(g.data.user.isGuest, true);
+  const token = g.data.token;
+
+  // read-only access to the library, own room only
+  assert.equal((await api('/api/media', { token })).status, 200);
+  assert.equal((await api('/api/folders', { token })).status, 200);
+  assert.deepEqual((await api('/api/rooms', { token })).data.items.map((r) => r.id), [roomId]);
+  for (const [p, method, body] of [
+    ['/api/uploads', 'POST', { filename: 'x.mp4', size: 1 }],
+    ['/api/folders', 'POST', { name: 'x' }],
+    ['/api/rooms', 'POST', { name: 'x' }],
+    ['/api/auth/invite', 'GET'],
+  ]) {
+    assert.equal((await api(p, { token, method, body })).status, 403, `${method} ${p}`);
+  }
+  // guests cannot sign in with a password
+  assert.equal((await api('/api/auth/login', { method: 'POST', body: { username: g.data.user.username, password: '!guest' } })).status, 401);
+
+  const s = io(BASE, { auth: { token }, transports: ['websocket'] });
+  await once(s, 'connect');
+  assert.match((await emit(s, 'room:join', { roomId: other.data.item.id })).error, /Guests/);
+  const joined = await emit(s, 'room:join', { roomId });
+  assert.ok(joined.members.some((m) => m.isGuest && m.displayName === 'Sam'));
+  // guests can still control playback with everyone
+  assert.ok((await emit(s, 'player:load', { source: { kind: 'youtube', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'x' } })).ok);
+  s.close();
+});
+
+test('browser version and network info are served', async () => {
+  const info = (await api('/api/info')).data;
+  assert.equal(info.guests, true);
+  assert.ok(Array.isArray(info.lanUrls));
+  const page = await fetch(`${BASE}/join/${roomId}`);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /<base href="\/" \/>/);
+  assert.match(html, /js\/app\.js/);
+  assert.equal((await fetch(`${BASE}/js/app.js`)).status, 200);
+  assert.equal((await fetch(`${BASE}/styles.css`)).status, 200);
+  assert.equal((await fetch(`${BASE}/node_modules/socket.io-client/dist/socket.io.esm.min.js`)).status, 200);
+  assert.equal((await fetch(`${BASE}/api/nope`)).status, 404);
+});

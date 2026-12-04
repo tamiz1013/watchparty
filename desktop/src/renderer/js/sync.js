@@ -11,8 +11,11 @@ import { clock, getSocket, request } from './api.js';
  *    which rebroadcasts it to everyone.
  */
 export class SyncEngine {
-  constructor({ onRemoteChange, me }) {
+  constructor({ onRemoteChange, onBlocked, me }) {
     this.onRemoteChange = onRemoteChange;
+    this.onBlocked = onBlocked;
+    this.playAttempts = 0;
+    this.blocked = false;
     this.me = me;
     this.state = null;
     this.player = null;
@@ -25,6 +28,8 @@ export class SyncEngine {
 
   setPlayer(player) {
     this.player = player;
+    this.playAttempts = 0;
+    this.setBlocked(false);
     this.lastSeekAt = 0;
     this.tick();
   }
@@ -79,7 +84,12 @@ export class SyncEngine {
       const duration = Number.isFinite(s.duration) && s.duration > 0 ? s.duration : Infinity;
 
       if (this.state.paused && !s.paused) await this.player.pause();
-      if (!this.state.paused && s.paused && target < duration - 0.5) await this.player.play();
+      const shouldPlay = !this.state.paused && s.paused && target < duration - 0.5;
+      if (shouldPlay) await this.player.play();
+      // Browsers block sound until you click something: after a few failed
+      // attempts, ask for a click instead of retrying forever.
+      this.playAttempts = shouldPlay ? this.playAttempts + 1 : 0;
+      this.setBlocked(this.playAttempts >= 3);
 
       const drift = s.time - Math.min(target, duration);
       this.lastDrift = drift;
@@ -104,6 +114,12 @@ export class SyncEngine {
     } finally {
       this.running = false;
     }
+  }
+
+  setBlocked(on) {
+    if (on === this.blocked) return;
+    this.blocked = on;
+    this.onBlocked?.(on);
   }
 
   report(s, drift) {

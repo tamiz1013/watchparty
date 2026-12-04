@@ -1,0 +1,13 @@
+# Build context is the repository root (see server/Dockerfile).
+**/node_modules
+**/.DS_Store
+**/*.log
+.git
+desktop/dist
+desktop/build
+desktop/src/main
+server/data
+server/test
+deploy
+docs
+scripts

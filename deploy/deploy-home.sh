@@ -18,8 +18,10 @@ DIR="${DIR:-watchparty}"                # relative to the remote home folder
 
 echo "▸ Copying code to ${TARGET}:~/${DIR}"
 ssh "$TARGET" "mkdir -p ~/${DIR}"
+# From desktop/ only the UI is needed (it is also the browser version).
 rsync -az --delete \
-  --exclude node_modules --exclude 'desktop/' --exclude 'server/data/' \
+  --include 'desktop/' --include 'desktop/src/' --include 'desktop/src/renderer/***' --exclude 'desktop/**' \
+  --exclude node_modules --exclude 'server/data/' \
   --exclude 'deploy/.env' --exclude 'deploy/home.env' --exclude 'deploy/data/' --exclude .git --exclude .DS_Store \
   "$ROOT/" "${TARGET}:~/${DIR}/"
 
@@ -47,12 +49,14 @@ docker compose -f docker-compose.home.yml up -d --build
 for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:4000/api/health >/dev/null 2>&1 && break; sleep 2; done
 curl -fsS http://127.0.0.1:4000/api/health >/dev/null && echo "  health: OK" || { echo "  health: FAILED"; docker compose -f docker-compose.home.yml logs --tail 40 app; exit 1; }
 TS_IP=$(tailscale ip -4 2>/dev/null | head -1 || true)
+LAN=$(curl -fsS http://127.0.0.1:4000/api/info | python3 -c 'import sys,json; print(", ".join(json.load(sys.stdin).get("lanUrls") or []))' 2>/dev/null || true)
 echo
 echo "────────────────────────────────────────────"
 echo " WatchParty is running on the server"
 echo "  Tailnet address : http://${TS_IP:-<tailscale-ip>}:4000"
+echo "  Same Wi-Fi      : ${LAN:-<none found>}   (browser or app; uploads go at LAN speed)"
 echo "  Invite code     : $(grep ^INVITE_CODE= .env | cut -d= -f2)"
-echo "  Big files       : copy into ~/$DIR/deploy/data/inbox/"
+echo "  Big files       : copy into ~/$DIR/deploy/data/inbox/  (sub-folders become library folders)"
 echo "  Logs            : cd ~/$DIR/deploy && docker compose -f docker-compose.home.yml logs -f"
 echo "────────────────────────────────────────────"
 REMOTE

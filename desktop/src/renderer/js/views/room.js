@@ -1,9 +1,10 @@
-import { clock, getSocket, request, session } from '../api.js';
+import { clock, getSocket, request, session, IS_WEB, DOWNLOAD_URL } from '../api.js';
 import { h, icon, clear, avatar, toast, prompt, popupMenu, formatTime, clockTime, relDay, copyText } from '../ui.js';
 import { SITES, classify, canonicalUrl, cleanTitle, contentKey, sourceKey } from '../sources.js';
 import { SyncEngine } from '../sync.js';
 import { LocalPlayer } from '../players/local.js';
 import { WebPlayer } from '../players/web.js';
+import { YouTubeEmbedPlayer, youtubeId } from '../players/youtube-embed.js';
 import { Voice } from '../voice.js';
 import { openLibrary } from '../library.js';
 
@@ -31,6 +32,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
   let sidebarHidden = localStorage.getItem(SIDEBAR_KEY) === 'hidden';
   let localPlayer = null;
   let webPlayer = null;
+  let embedPlayer = null; // browser version: YouTube embed
   let shareTimer = null;
   let typingTimer = null;
   let lastTypingSent = 0;
@@ -43,7 +45,22 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
   const chatToasts = h('div.chat-toasts');
   overlay.append(chatToasts);
   const emptyStage = h('div.stage-empty');
-  stage.append(emptyStage, overlay);
+  const webNotice = h('div.stage-empty.web-notice.hidden');
+  const unblock = h(
+    'button.unblock.hidden',
+    {
+      onclick: () => {
+        unblock.classList.add('hidden');
+        // A click lets the browser start the sound.
+        (localPlayer || embedPlayer)?.play();
+        setTimeout(() => sync.tick(), 300);
+      },
+    },
+    h('span.big-play-icon', { html: '<svg viewBox="0 0 24 24"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z"/></svg>' }),
+    h('b', 'Click to join the watch party'),
+    h('span', 'Your browser needs one click before it plays sound')
+  );
+  stage.append(emptyStage, webNotice, overlay, unblock);
 
   const urlInput = h('input', { spellcheck: false, placeholder: 'Search or paste a link', onkeydown: (e) => e.key === 'Enter' && goToUrl(urlInput.value) });
   const siteDot = h('span.site-dot');
@@ -103,6 +120,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
   // ---------------------------------------------------------------- sync
   const sync = new SyncEngine({
     me,
+    onBlocked: (on) => unblock.classList.toggle('hidden', !on),
     onRemoteChange: ({ type, by, position }) => {
       const text = type === 'pause' ? `${by.displayName} paused` : type === 'play' ? `${by.displayName} pressed play` : `${by.displayName} jumped to ${formatTime(position)}`;
       flash(type === 'pause' ? 'pause' : type === 'play' ? 'play' : 'sync', text);
@@ -122,14 +140,55 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
       webPlayer.destroy();
       webPlayer = null;
     }
+    embedPlayer?.destroy();
+    embedPlayer = null;
     if (!localPlayer) {
       localPlayer = new LocalPlayer(stage, {
         onUserAction: (a) => sync.userAction(a),
         onFullscreen: () => setTheater(!theater),
       });
-      stage.append(overlay, theaterExit); // keep overlay on top
+      stage.append(overlay, unblock, theaterExit); // keep overlay on top
     }
     return localPlayer;
+  }
+
+  function ensureEmbed() {
+    localPlayer?.destroy();
+    localPlayer = null;
+    if (!embedPlayer) {
+      embedPlayer = new YouTubeEmbedPlayer(stage, { onUserAction: (a) => sync.userAction(a) });
+      stage.append(overlay, unblock, theaterExit);
+    }
+    return embedPlayer;
+  }
+
+  /** Browser version: explain what cannot play here and what to do instead. */
+  function showWebNotice(source) {
+    const site = SITES[source.kind];
+    const isYouTube = source.kind === 'youtube' || source.kind === 'ytmusic';
+    clear(
+      webNotice,
+      h(
+        'div',
+        { style: { textAlign: 'center', maxWidth: '520px' } },
+        h('h2', isYouTube ? `The room is browsing ${site.label}` : source.kind === 'netflix' ? 'The room is watching Netflix' : `The room opened ${source.title || 'a web page'}`),
+        h(
+          'p.muted',
+          isYouTube
+            ? 'As soon as someone picks a video it starts here too. You can pick one yourself by pasting a link.'
+            : source.kind === 'netflix'
+              ? 'Netflix only plays inside the WatchParty desktop app (it needs DRM that browsers do not allow here). You can still chat and talk with everyone.'
+              : 'Web pages only open inside the WatchParty desktop app. You can still chat and talk with everyone.'
+        ),
+        h(
+          'div.row',
+          { style: { justifyContent: 'center', gap: '10px', marginTop: '18px' } },
+          isYouTube ? h('button.btn.primary', { onclick: () => openLink(source.kind) }, icon('link'), 'Paste a YouTube link') : h('a.btn.primary', { href: DOWNLOAD_URL, target: '_blank', rel: 'noopener' }, icon('upload'), 'Get the desktop app'),
+          h('button.btn', { onclick: () => openLibrary({ onPlay: playMedia }) }, icon('library'), 'Play from our library')
+        )
+      )
+    );
+    webNotice.classList.remove('hidden');
   }
 
   function ensureWeb() {
@@ -151,10 +210,12 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
 
   function applySource(source) {
     emptyStage.classList.toggle('hidden', !!source);
+    webNotice.classList.add('hidden');
     if (!source) {
       localPlayer?.destroy();
       webPlayer?.destroy();
-      localPlayer = webPlayer = null;
+      embedPlayer?.destroy();
+      localPlayer = webPlayer = embedPlayer = null;
       sync.setPlayer(null);
       webbar.classList.add('hidden');
       divergedBar.classList.add('hidden');
@@ -168,6 +229,20 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
       const p = ensureLocal();
       p.load(source);
       sync.setPlayer(p);
+    } else if (IS_WEB) {
+      webbar.classList.add('hidden');
+      divergedBar.classList.add('hidden');
+      if ((source.kind === 'youtube' || source.kind === 'ytmusic') && youtubeId(source.url)) {
+        const p = ensureEmbed();
+        p.load(source);
+        sync.setPlayer(p);
+      } else {
+        localPlayer?.destroy();
+        embedPlayer?.destroy();
+        localPlayer = embedPlayer = null;
+        sync.setPlayer(null);
+        showWebNotice(source);
+      }
     } else {
       webbar.classList.remove('hidden');
       const p = ensureWeb();
@@ -251,7 +326,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
     return h(
       'div.source-grid',
       card('library', icon('library'), 'Our Library', 'Videos the group uploaded', () => openLibrary({ onPlay: playMedia })),
-      card('netflix', 'N', 'Netflix', 'Your own account', () => openSite('netflix')),
+      card('netflix', 'N', 'Netflix', IS_WEB ? 'Desktop app only' : 'Your own account', () => openSite('netflix')),
       card('youtube', icon('play'), 'YouTube', 'Videos & live', () => openSite('youtube')),
       card('ytmusic', icon('music'), 'YouTube Music', 'Listen together', () => openSite('ytmusic')),
       card('link', icon('link'), 'Paste a link', 'Any video page', () => openLink())
@@ -286,17 +361,28 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
 
   function openSite(kind) {
     const site = SITES[kind];
+    if (IS_WEB) {
+      if (kind === 'netflix') return toast('Netflix plays only in the WatchParty desktop app — get it from the Settings page', 'error', 6000);
+      return openLink(kind);
+    }
     // Already on that site? Just show it; otherwise open its home for everyone.
     if (sync.state?.source?.kind === kind && webPlayer) return;
     load({ kind, url: site.home, title: site.label });
   }
 
-  async function openLink() {
-    const url = await prompt({ title: 'Watch a link together', description: 'Netflix, YouTube, YouTube Music or any page with a video.', label: 'Link', placeholder: 'https://www.youtube.com/watch?v=…', confirm: 'Open for everyone' });
+  async function openLink(hint) {
+    const url = await prompt({
+      title: hint === 'ytmusic' ? 'Listen together' : 'Watch a link together',
+      description: IS_WEB ? 'Paste a YouTube or YouTube Music link (in the browser, other sites need the desktop app).' : 'Netflix, YouTube, YouTube Music or any page with a video.',
+      label: 'Link',
+      placeholder: hint === 'ytmusic' ? 'https://music.youtube.com/watch?v=…' : 'https://www.youtube.com/watch?v=…',
+      confirm: 'Open for everyone',
+    });
     if (!url) return;
     const full = /^https?:\/\//i.test(url) ? url : `https://${url}`;
     const kind = classify(full);
     if (!kind) return toast('That is not a valid link', 'error');
+    if (IS_WEB && !youtubeId(full)) return toast('Paste a link to a YouTube video (one with “watch?v=” or youtu.be)', 'error', 5000);
     load({ kind, url: canonicalUrl(full), title: SITES[kind]?.label || 'Video' });
   }
 
@@ -426,7 +512,9 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
     webbar.classList.toggle('hidden', on || !webPlayer);
     roomEl.classList.toggle('sidebar-hidden', on || sidebarHidden);
     theaterExit.classList.toggle('hidden', !on);
-    window.desktop?.setFullscreen?.(on);
+    if (window.desktop) window.desktop.setFullscreen?.(on);
+    else if (on && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    else if (!on && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
     if (!on) renderTabs();
   }
 
@@ -455,7 +543,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
         return h(
           'div.person',
           av,
-          h('div', { style: { minWidth: '0' } }, h('div.name', m.displayName, m.id === me.id ? h('span.dim', ' (you)') : null, m.isAdmin ? h('span.tag.accent', { style: { marginLeft: '6px' } }, 'admin') : null), statusText(m)),
+          h('div', { style: { minWidth: '0' } }, h('div.name', m.displayName, m.id === me.id ? h('span.dim', ' (you)') : null, m.isAdmin ? h('span.tag.accent', { style: { marginLeft: '6px' } }, 'admin') : null, m.isGuest ? h('span.tag', { style: { marginLeft: '6px' } }, 'guest') : null), statusText(m)),
           h('div.icons', m.inVoice ? icon(m.voice?.muted ? 'micOff' : 'mic') : null)
         );
       })
@@ -478,7 +566,14 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
         return h('div.voice-person', av, m.displayName, m.voice?.muted || (m.socketId === selfSocketId && voice.muted) ? icon('micOff') : null);
       })
     );
-    if (!voice.active) {
+    if (!voice.active && !window.isSecureContext) {
+      clear(
+        voicePanel,
+        h('div.voice-title', h('span', 'Voice'), h('span', inVoice.length ? `${inVoice.length} talking` : '')),
+        inVoice.length ? people : null,
+        h('div.hint', '🔒 Browsers only allow the microphone on secure (https) links. Open the https address of this server, or use the desktop app, to talk.')
+      );
+    } else if (!voice.active) {
       clear(
         voicePanel,
         h('div.voice-title', h('span', 'Voice'), h('span', inVoice.length ? `${inVoice.length} talking` : '')),
@@ -518,10 +613,13 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
   // ---------------------------------------------------------------- invite
   function invite(anchor) {
     const link = `watchparty://join?server=${encodeURIComponent(session.server)}&room=${encodeURIComponent(roomId)}`;
-    popupMenu(anchor, [
-      { label: 'Copy room link (opens the app)', icon: 'link', onClick: () => copyText(link, 'Room link copied') },
-      { label: 'Copy server address', icon: 'copy', onClick: () => copyText(session.server, 'Server address copied') },
-    ]);
+    const guestLink = `${session.server}/join/${encodeURIComponent(roomId)}`;
+    const items = [{ label: 'Copy guest link (browser, just a name)', icon: 'users', onClick: () => copyText(guestLink, 'Guest link copied — anyone with it can join this room') }];
+    if (!me.isGuest) {
+      items.push({ label: 'Copy room link (opens the app)', icon: 'link', onClick: () => copyText(link, 'Room link copied') });
+      items.push({ label: 'Copy server address', icon: 'copy', onClick: () => copyText(session.server, 'Server address copied') });
+    }
+    popupMenu(anchor, items);
   }
 
   // ---------------------------------------------------------------- connection
@@ -621,6 +719,10 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
     if (cmd === 'library') openLibrary({ onPlay: playMedia });
     if (cmd === 'reload-web') webPlayer?.reload();
   });
+  const onBrowserFs = () => {
+    if (!document.fullscreenElement && theater) setTheater(false);
+  };
+  if (!window.desktop) document.addEventListener('fullscreenchange', onBrowserFs);
   const offFs = window.desktop?.onFullscreen?.((fs) => {
     document.body.classList.toggle('fullscreen', fs);
     if (!fs && theater) setTheater(false);
@@ -646,6 +748,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
     document.removeEventListener('keydown', onKey);
     offMenu?.();
     offFs?.();
+    document.removeEventListener('fullscreenchange', onBrowserFs);
     clearInterval(peopleTimer);
     clearInterval(clockTimer);
     clearTimeout(shareTimer);
@@ -653,7 +756,8 @@ export async function renderRoom(root, { roomId, onLeave, onSettings }) {
     sync.destroy();
     localPlayer?.destroy();
     webPlayer?.destroy();
-    if (theater) window.desktop?.setFullscreen?.(false);
+    embedPlayer?.destroy();
+    if (theater) setTheater(false);
     document.title = 'WatchParty';
   }
 

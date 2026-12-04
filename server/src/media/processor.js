@@ -212,13 +212,13 @@ async function pump() {
 }
 
 /** Create a media record for a file already on disk and queue it. */
-export function createMedia({ title, sourceFile, originalName, uploaderId }) {
+export function createMedia({ title, sourceFile, originalName, uploaderId, folderId = null }) {
   const id = newId();
   const dir = `${slugify(title)} [${id.slice(0, 6)}]`;
   db.prepare(
-    `INSERT INTO media (id, title, uploader_id, status, original_name, size, dir, source_file, created_at)
-     VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)`
-  ).run(id, title, uploaderId || null, originalName, fs.statSync(sourceFile).size, dir, sourceFile, Date.now());
+    `INSERT INTO media (id, title, uploader_id, status, original_name, size, dir, source_file, folder_id, created_at)
+     VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`
+  ).run(id, title, uploaderId || null, originalName, fs.statSync(sourceFile).size, dir, sourceFile, folderId, Date.now());
   mediaEvents.emit('changed', id);
   enqueue(id);
   return id;
@@ -247,40 +247,71 @@ function moveFile(from, to) {
  * Inbox: drop big files on the server (scp/rsync/SMB) into INBOX_DIR and they
  * are imported automatically once they stop growing.
  */
+/** Find or create the folder path ["Anime", "Naruto"] and return its id. */
+function ensureFolderPath(parts) {
+  let parentId = null;
+  for (const raw of parts) {
+    const name = raw.trim().slice(0, 60);
+    if (!name) continue;
+    const existing = db.prepare('SELECT id FROM folders WHERE name = ? COLLATE NOCASE AND parent_id IS ?').get(name, parentId);
+    if (existing) parentId = existing.id;
+    else {
+      const id = newId(6);
+      db.prepare('INSERT INTO folders (id, name, parent_id, created_at) VALUES (?, ?, ?, ?)').run(id, name, parentId, Date.now());
+      parentId = id;
+      mediaEvents.emit('folders');
+    }
+  }
+  return parentId;
+}
+
+/**
+ * Inbox: put files on the server (copy, scp, SMB, or straight from the
+ * server's own disk) into INBOX_DIR and they are imported automatically once
+ * they stop growing. Sub-folders become library folders:
+ *   inbox/Anime/Naruto/Episode 1.mkv  ->  Anime › Naruto
+ * When the inbox is on the same disk as the data folder the move is instant.
+ */
 export function watchInbox() {
   const seen = new Map();
-  const scan = () => {
-    let names = [];
+  const walk = (dir, parts, depth) => {
+    let entries = [];
     try {
-      names = fs.readdirSync(config.inboxDir);
+      entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
-    for (const name of names) {
-      if (name.startsWith('.') || !isVideoFile(name)) continue;
-      const file = path.join(config.inboxDir, name);
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < 4) walk(file, [...parts, entry.name], depth + 1);
+        continue;
+      }
+      if (!entry.isFile() || !isVideoFile(entry.name)) continue;
       let stat;
       try {
         stat = fs.statSync(file);
       } catch {
         continue;
       }
-      if (!stat.isFile()) continue;
       const prev = seen.get(file);
-      seen.set(file, stat.size);
-      if (prev !== stat.size) continue; // still being copied
-      const staged = path.join(config.uploadsDir, `inbox-${newId(6)}${path.extname(name)}`);
+      seen.set(file, `${stat.size}:${stat.mtimeMs}`);
+      if (prev !== `${stat.size}:${stat.mtimeMs}`) continue; // still being copied
+      const staged = path.join(config.uploadsDir, `inbox-${newId(6)}${path.extname(entry.name)}`);
       try {
         moveFile(file, staged);
       } catch (err) {
-        console.error(`[inbox] cannot import ${name}:`, err.message);
+        console.error(`[inbox] cannot import ${entry.name}:`, err.message);
         continue;
       }
       seen.delete(file);
-      console.log(`[inbox] importing ${name}`);
-      createMedia({ title: titleFromFilename(name), sourceFile: staged, originalName: name });
+      const folderId = parts.length ? ensureFolderPath(parts) : null;
+      console.log(`[inbox] importing ${[...parts, entry.name].join('/')}`);
+      createMedia({ title: titleFromFilename(entry.name), sourceFile: staged, originalName: entry.name, folderId });
     }
   };
+  const scan = () => walk(config.inboxDir, [], 0);
   scan();
-  return setInterval(scan, 15000);
+  return setInterval(scan, 10000);
 }

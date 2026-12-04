@@ -2,6 +2,10 @@ import { io } from '../../../node_modules/socket.io-client/dist/socket.io.esm.mi
 
 const KEY = 'watchparty.session.v1';
 
+/** Running in a normal browser (served by the server) rather than the desktop app. */
+export const IS_WEB = !window.desktop;
+export const DOWNLOAD_URL = 'https://tamiz1013.github.io/watchparty/';
+
 /** Persistent session: server address + token + user. */
 export const session = {
   server: '',
@@ -13,6 +17,8 @@ export const session = {
     } catch {
       /* ignore */
     }
+    // In the browser the server is simply the site we were loaded from.
+    if (IS_WEB) this.server = location.origin;
     return this;
   },
   save() {

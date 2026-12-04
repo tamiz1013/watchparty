@@ -12,7 +12,9 @@ name: watchparty
 
 services:
   app:
-    build: ../server
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
     image: watchparty-server:latest
     restart: unless-stopped
     environment:
@@ -25,10 +27,13 @@ services:
       TRANSCODE_MAX_HEIGHT: ${TRANSCODE_MAX_HEIGHT:-1080}
       TRANSCODE_PRESET: ${TRANSCODE_PRESET:-veryfast}
       MAX_UPLOAD_GB: ${MAX_UPLOAD_GB:-50}
+      ALLOW_GUESTS: ${ALLOW_GUESTS:-true}
+      # Behind Caddy the container only sees Docker's internal network. To let
+      # apps on the server's Wi-Fi upload directly, list its LAN address, e.g.
+      # LAN_URLS=http://192.168.1.20:4000 (and publish port 4000 below).
+      LAN_URLS: ${LAN_URLS:-}
     volumes:
-      - ${DATA_PATH:-/srv/watchparty}/data:/data
-      - ${DATA_PATH:-/srv/watchparty}/media:/media
-      - ${DATA_PATH:-/srv/watchparty}/inbox:/inbox
+      - ${DATA_PATH:-/srv/watchparty}:/srv/watchparty
     expose:
       - "4000"
     # Uncomment to reach the app directly on :4000 without Caddy/HTTPS:

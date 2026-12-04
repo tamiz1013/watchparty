@@ -1,4 +1,4 @@
-import { api, session } from '../api.js';
+import { api, session, IS_WEB, DOWNLOAD_URL } from '../api.js';
 import { h, icon, modal, toast, copyText, confirmDialog } from '../ui.js';
 import { updatesSection } from '../updates.js';
 
@@ -22,6 +22,7 @@ export async function openSettings({ onSignOut, onProfileChange }) {
   }
 
   const wv = info.widevine?.status;
+  const isGuest = !!session.user?.isGuest;
   const body = h(
     'div',
     h(
@@ -50,15 +51,17 @@ export async function openSettings({ onSignOut, onProfileChange }) {
           'Save'
         )
       ),
-      h('p.hint', { style: { margin: '8px 0 0' } }, `Signed in as @${session.user?.username}${session.user?.isAdmin ? ' · admin' : ''}`)
+      h('p.hint', { style: { margin: '8px 0 0' } }, isGuest ? 'You joined as a guest. Ask a friend for an invite code to get a full account.' : `Signed in as @${session.user?.username}${session.user?.isAdmin ? ' · admin' : ''}`)
     ),
-    h(
+    isGuest ? null : h(
       'section',
       h('h4', 'Invite friends'),
       h('div.code-box', h('span', session.server), h('button.btn.sm', { type: 'button', onclick: () => copyText(session.server, 'Server address copied') }, icon('copy'), 'Copy')),
       inviteBox ? h('div', { style: { marginTop: '8px' } }, inviteBox) : h('p.hint', 'Ask the admin for the invite code to give to new friends.')
     ),
-    h(
+    IS_WEB
+      ? h('section', h('h4', 'Desktop app'), h('p.hint', { style: { marginTop: 0 } }, 'You are using WatchParty in the browser. Our Library and YouTube work here; Netflix needs the desktop app.'), h('a.btn', { href: DOWNLOAD_URL, target: '_blank', rel: 'noopener' }, icon('upload'), 'Get the desktop app'))
+      : h(
       'section',
       h('h4', 'Streaming accounts'),
       h('p.hint', { style: { marginTop: 0 } }, 'Netflix and YouTube logins are stored only on this Mac, inside WatchParty.'),
@@ -75,8 +78,8 @@ export async function openSettings({ onSignOut, onProfileChange }) {
         'Sign out of streaming sites'
       )
     ),
-    h('section', h('h4', 'Updates'), updatesSection()),
-    h(
+    IS_WEB ? null : h('section', h('h4', 'Updates'), updatesSection()),
+    IS_WEB ? null : h(
       'section',
       h('h4', 'About'),
       h(
@@ -113,11 +116,14 @@ export function inviteMessage(inviteCode) {
   return [
     '🎬 Join our WatchParty!',
     '',
-    '1. Install the WatchParty app (I will send you the file).',
-    '   On Mac: drag it to Applications. First launch: right-click the app → Open.',
-    `2. Server: ${session.server}`,
-    `3. Choose "Create account" and use the invite code: ${inviteCode}`,
+    `Quickest: open ${session.server} in your browser (our videos + YouTube).`,
     '',
-    'Then join a room and we can watch Netflix, YouTube and our own videos together with voice chat.',
+    `For Netflix too, get the app: ${DOWNLOAD_URL}`,
+    '   On Mac: drag it to Applications. First launch: right-click the app → Open.',
+    `   Server: ${session.server}`,
+    '',
+    `Choose "Create account" and use the invite code: ${inviteCode}`,
+    '',
+    'Then join a room: we watch together in sync, with chat and voice.',
   ].join('\n');
 }

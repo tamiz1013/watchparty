@@ -67,6 +67,26 @@ CREATE TABLE IF NOT EXISTS uploads (
 );
 `);
 
+db.exec(`
+CREATE TABLE IF NOT EXISTS folders (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  parent_id  TEXT REFERENCES folders(id) ON DELETE CASCADE,
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL
+);
+`);
+
+// Additive migrations for databases created by earlier versions.
+function addColumn(table, column, ddl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+}
+addColumn('users', 'is_guest', 'is_guest INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'guest_room', 'guest_room TEXT');
+addColumn('media', 'folder_id', 'folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL');
+addColumn('uploads', 'folder_id', 'folder_id TEXT');
+
 export function newId(bytes = 9) {
   return crypto.randomBytes(bytes).toString('base64url');
 }
@@ -86,5 +106,7 @@ export function publicUser(row) {
     displayName: row.display_name,
     color: row.color,
     isAdmin: !!row.is_admin,
+    isGuest: !!row.is_guest,
+    guestRoom: row.guest_room || null,
   };
 }

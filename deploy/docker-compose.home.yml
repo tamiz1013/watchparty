@@ -5,19 +5,27 @@
 #   docker compose -f docker-compose.home.yml up -d --build
 #
 # Reachable at:
-#   http://localhost:4000         -> what cloudflared points at
-#   http://<tailscale-ip>:4000    -> friends on your tailnet (fastest, no limits)
+#   http://localhost:4000         -> what cloudflared points at (and the browser on the server itself)
+#   http://<lan-ip>:4000          -> anyone on the same Wi-Fi: uploads go at full LAN speed
+#   http://<tailscale-ip>:4000    -> friends on your tailnet
+#
+# Host networking lets the app see its own Wi-Fi/LAN address, so apps on the
+# same network upload straight to it instead of going out through the tunnel.
 
 name: watchparty
 
 services:
   app:
-    build: ../server
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
     image: watchparty-server:latest
     container_name: watchparty
     restart: unless-stopped
     environment:
       SERVER_NAME: ${SERVER_NAME:-WatchParty}
+      PORT: ${PORT:-4000}
+      ALLOW_GUESTS: ${ALLOW_GUESTS:-true}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       INVITE_CODE: ${INVITE_CODE:?set INVITE_CODE in .env}
       TURN_URLS: ${TURN_URLS:-}
@@ -26,12 +34,11 @@ services:
       TRANSCODE_MAX_HEIGHT: ${TRANSCODE_MAX_HEIGHT:-1080}
       TRANSCODE_PRESET: ${TRANSCODE_PRESET:-veryfast}
       MAX_UPLOAD_GB: ${MAX_UPLOAD_GB:-20}
+    # One mount for data, media and inbox: importing from the inbox is then an
+    # instant move on the same disk, however big the file.
     volumes:
-      - ${DATA_PATH:-./data}/data:/data
-      - ${DATA_PATH:-./data}/media:/media
-      - ${DATA_PATH:-./data}/inbox:/inbox
-    ports:
-      - "${PORT:-4000}:4000"
+      - ${DATA_PATH:-./data}:/srv/watchparty
+    network_mode: host
     logging:
       driver: json-file
       options:

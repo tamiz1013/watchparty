@@ -85,6 +85,12 @@ a {
 .hidden {
   display: none !important;
 }
+/* Default icon size; specific components override it. */
+svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
 .muted {
   color: var(--text-2);
 }
@@ -1714,4 +1720,210 @@ video::cue {
   flex-direction: column;
   gap: 4px;
   user-select: text;
+}
+
+/* ---------------------------------------------------------- library folders */
+.crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: -4px 0 16px;
+  min-height: 30px;
+}
+.crumbs .crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.crumbs .crumb svg {
+  width: 15px;
+  height: 15px;
+}
+.crumbs .crumb:hover {
+  background: var(--bg-elev-2);
+  color: var(--text);
+}
+.crumbs .crumb.on {
+  color: var(--text);
+  font-weight: 600;
+}
+.crumbs .sep {
+  color: var(--text-3);
+}
+.folder-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  align-self: start;
+  transition: border-color 0.15s, transform 0.15s, background 0.15s;
+}
+.folder-card:hover {
+  border-color: var(--line-strong);
+  transform: translateY(-2px);
+}
+.folder-card.drop {
+  border-color: var(--accent);
+  background: rgba(124, 92, 255, 0.12);
+}
+.folder-card .folder-icon {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: rgba(234, 179, 8, 0.14);
+  color: #eab308;
+}
+.folder-card .folder-icon svg {
+  width: 22px;
+  height: 22px;
+}
+.folder-card .info {
+  flex: 1;
+  min-width: 0;
+}
+.folder-card .info .t {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.folder-card .info .s {
+  color: var(--text-3);
+  font-size: 12.5px;
+  margin-top: 2px;
+}
+.media-card[draggable='true'] {
+  cursor: grab;
+}
+
+/* ---------------------------------------------------------- browser version */
+a.btn {
+  text-decoration: none;
+}
+.stage .yt-embed,
+.stage .yt-embed iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.stage-empty.web-notice {
+  z-index: 2;
+  padding: 24px;
+}
+.stage .unblock {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 0;
+  background: rgba(5, 5, 10, 0.72);
+  backdrop-filter: blur(6px);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.stage .unblock b {
+  font-size: 20px;
+}
+.stage .unblock span:last-child {
+  color: var(--text-2);
+  font-size: 13.5px;
+}
+.stage .unblock .big-play-icon {
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 10px 40px rgba(124, 92, 255, 0.45);
+}
+.stage .unblock .big-play-icon svg {
+  width: 30px;
+  height: 30px;
+  fill: #fff;
+  margin-left: 4px;
+}
+.stage .unblock:hover .big-play-icon {
+  transform: scale(1.05);
+}
+.guest-room {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(124, 92, 255, 0.1);
+  border: 1px solid rgba(124, 92, 255, 0.3);
+}
+.guest-room .room-ic {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: #fff;
+  flex: none;
+}
+.guest-room .room-ic svg {
+  width: 18px;
+  height: 18px;
+}
+.guest-room small {
+  display: block;
+  color: var(--text-2);
+  font-size: 12px;
+}
+body.platform-web .drag-region {
+  display: none;
+}
+@media (max-width: 760px) {
+  .auth {
+    grid-template-columns: 1fr !important;
+  }
+  .auth-hero {
+    display: none !important;
+  }
+}
+.pill svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.room-card .now svg {
+  width: 13px;
+  height: 13px;
+}
+.room-card.new svg {
+  width: 30px;
+  height: 30px;
+}
+.howto .logo svg {
+  width: 18px;
+  height: 18px;
 }

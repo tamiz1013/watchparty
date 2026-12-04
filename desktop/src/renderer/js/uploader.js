@@ -2,6 +2,41 @@ import { api, session } from './api.js';
 
 const CHUNK = 16 * 1024 * 1024; // 16 MB
 
+/*
+ * Local-network fast path. When you are on the same Wi-Fi as the server
+ * (say, the server is a laptop in the same house), chunks go straight to its
+ * LAN address instead of out to the internet and back through a tunnel.
+ * The server lists its LAN addresses in /api/info; we use the first one that
+ * answers within a second and knows our token.
+ */
+let lanCache = { server: null, at: 0, base: null };
+async function findLanBase() {
+  if (lanCache.server === session.server && Date.now() - lanCache.at < 60_000) return lanCache.base;
+  let base = null;
+  try {
+    // An https page may not call plain-http addresses (mixed content).
+    const pageIsHttps = typeof location !== 'undefined' && location.protocol === 'https:';
+    const info = await api('/api/info');
+    for (const url of info.lanUrls || []) {
+      if (url === session.server || (pageIsHttps && url.startsWith('http:'))) continue;
+      try {
+        const res = await fetch(`${url}/api/auth/me`, { headers: { Authorization: `Bearer ${session.token}` }, signal: AbortSignal.timeout(1200) });
+        const me = res.ok ? await res.json() : null;
+        if (me?.user?.id === session.user?.id) {
+          base = url;
+          break;
+        }
+      } catch {
+        /* not reachable from here */
+      }
+    }
+  } catch {
+    /* use the normal address */
+  }
+  lanCache = { server: session.server, at: Date.now(), base };
+  return base;
+}
+
 /**
  * Resumable, chunked uploads. Survives Wi-Fi hiccups and server restarts:
  * on any error it asks the server how much arrived and continues from there.
@@ -17,9 +52,9 @@ class Uploader extends EventTarget {
     this.dispatchEvent(new Event('change'));
   }
 
-  add(files) {
+  add(files, { folderId = null } = {}) {
     for (const file of files) {
-      const item = { key: crypto.randomUUID(), file, name: file.name, size: file.size, sent: 0, status: 'waiting', error: null, speed: 0, uploadId: null, abort: null };
+      const item = { key: crypto.randomUUID(), file, name: file.name, size: file.size, folderId, sent: 0, status: 'waiting', error: null, speed: 0, uploadId: null, abort: null, lan: false };
       this.items.push(item);
     }
     this.changed();
@@ -44,7 +79,7 @@ class Uploader extends EventTarget {
     this.changed();
     try {
       if (!item.uploadId) {
-        const res = await api('/api/uploads', { method: 'POST', body: { filename: item.name, size: item.size } });
+        const res = await api('/api/uploads', { method: 'POST', body: { filename: item.name, size: item.size, folderId: item.folderId || undefined } });
         item.uploadId = res.id;
         item.sent = res.received;
       } else {
@@ -52,6 +87,9 @@ class Uploader extends EventTarget {
         item.sent = res.received;
       }
 
+      let base = (await findLanBase()) || session.server;
+      item.lan = base !== session.server;
+      this.changed();
       let retries = 0;
       let windowStart = performance.now();
       let windowBytes = 0;
@@ -61,7 +99,7 @@ class Uploader extends EventTarget {
         const controller = new AbortController();
         item.abort = () => controller.abort();
         try {
-          const res = await fetch(`${session.server}/api/uploads/${item.uploadId}`, {
+          const res = await fetch(`${base}/api/uploads/${item.uploadId}`, {
             method: 'PATCH',
             headers: { Authorization: `Bearer ${session.token}`, 'Upload-Offset': String(item.sent), 'Content-Type': 'application/octet-stream' },
             body: blob,
@@ -87,6 +125,12 @@ class Uploader extends EventTarget {
         } catch (err) {
           if (item.status === 'cancelled') return;
           if (err.name === 'AbortError') throw err;
+          if (item.lan) {
+            // Left the Wi-Fi? Carry on over the normal address.
+            base = session.server;
+            item.lan = false;
+            lanCache.at = 0;
+          }
           if (++retries > 8) throw err;
           item.error = `Connection lost — retrying (${retries})…`;
           this.changed();

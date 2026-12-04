@@ -7,6 +7,8 @@ export function renderLobby(root, { onEnterRoom, onSettings }) {
   const connEl = h('span.conn', h('span.dot'), 'Connecting…');
   let rooms = [];
 
+  const isGuest = !!session.user?.isGuest;
+
   async function createRoom() {
     const name = await prompt({ title: 'New room', description: 'Rooms keep their chat and what was playing.', label: 'Room name', placeholder: 'Friday movie night', confirm: 'Create room' });
     if (!name) return;
@@ -56,7 +58,7 @@ export function renderLobby(root, { onEnterRoom, onSettings }) {
         )
       );
     });
-    clear(grid, cards, h('div.room-card.new', { onclick: createRoom }, icon('plus'), h('b', 'New room')));
+    clear(grid, cards, isGuest ? null : h('div.room-card.new', { onclick: createRoom }, icon('plus'), h('b', 'New room')));
   }
 
   const view = h(
@@ -74,8 +76,8 @@ export function renderLobby(root, { onEnterRoom, onSettings }) {
       'div.lobby',
       h(
         'div.lobby-head',
-        h('div', h('h1', `Hey ${session.user?.displayName || ''} 👋`), h('div.muted', 'Pick a room to join your friends, or start a new one.')),
-        h('button.btn.primary.lg', { onclick: createRoom }, icon('plus'), 'New room')
+        h('div', h('h1', `Hey ${session.user?.displayName || ''} 👋`), h('div.muted', isGuest ? 'You’re a guest in this room. Jump back in any time.' : 'Pick a room to join your friends, or start a new one.')),
+        isGuest ? null : h('button.btn.primary.lg', { onclick: createRoom }, icon('plus'), 'New room')
       ),
       grid,
       h(

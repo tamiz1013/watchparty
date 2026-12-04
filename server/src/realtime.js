@@ -2,7 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { db, newId, publicUser } from './db.js';
-import { requireAuth, verifyToken } from './auth.js';
+import { requireAuth, requireMember, verifyToken } from './auth.js';
 import { getMediaById } from './routes/media.js';
 import { mediaEvents } from './media/processor.js';
 
@@ -92,7 +92,8 @@ function roomSummary(row) {
 
 function broadcastRooms() {
   const list = db.prepare('SELECT * FROM rooms ORDER BY created_at ASC').all().map(roomSummary);
-  io.emit('rooms:list', list);
+  // Guests only ever see their own room, so the full list goes to members.
+  io.to('members').emit('rooms:list', list);
 }
 
 function systemMessage(room, body) {
@@ -133,11 +134,19 @@ function sanitizeSource(src) {
 export const roomsRouter = express.Router();
 roomsRouter.use(requireAuth);
 
+function visibleRooms(user) {
+  if (user.is_guest || user.isGuest) {
+    const row = db.prepare('SELECT * FROM rooms WHERE id = ?').get(user.guest_room || user.guestRoom || '');
+    return row ? [roomSummary(row)] : [];
+  }
+  return db.prepare('SELECT * FROM rooms ORDER BY created_at ASC').all().map(roomSummary);
+}
+
 roomsRouter.get('/', (req, res) => {
-  res.json({ items: db.prepare('SELECT * FROM rooms ORDER BY created_at ASC').all().map(roomSummary) });
+  res.json({ items: visibleRooms(req.user) });
 });
 
-roomsRouter.post('/', (req, res) => {
+roomsRouter.post('/', requireMember, (req, res) => {
   const name = String(req.body?.name || '').trim().slice(0, 48);
   if (!name) return res.status(400).json({ error: 'Give the room a name' });
   const row = { id: newId(6), name, created_by: req.user.id, created_at: Date.now() };
@@ -146,7 +155,7 @@ roomsRouter.post('/', (req, res) => {
   res.status(201).json({ item: roomSummary(row) });
 });
 
-roomsRouter.delete('/:id', (req, res) => {
+roomsRouter.delete('/:id', requireMember, (req, res) => {
   const row = db.prepare('SELECT * FROM rooms WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
   if (!req.user.is_admin && row.created_by !== req.user.id) return res.status(403).json({ error: 'Only the creator or an admin can delete a room' });
@@ -182,10 +191,12 @@ export function attachRealtime(server) {
 
   mediaEvents.on('changed', (id) => io.emit('media:updated', getMediaById(id)));
   mediaEvents.on('deleted', (id) => io.emit('media:deleted', { id }));
+  mediaEvents.on('folders', () => io.emit('folders:updated'));
 
   io.on('connection', (socket) => {
     const user = socket.data.user;
     let room = null;
+    if (!user.isGuest) socket.join('members');
 
     const leaveRoom = () => {
       if (!room) return;
@@ -210,12 +221,13 @@ export function attachRealtime(server) {
     });
 
     socket.on('rooms:list', (ack) => {
-      if (typeof ack === 'function') ack(db.prepare('SELECT * FROM rooms ORDER BY created_at ASC').all().map(roomSummary));
+      if (typeof ack === 'function') ack(visibleRooms(user));
     });
 
     socket.on('room:join', ({ roomId } = {}, ack) => {
       const target = liveRoom(String(roomId || ''));
       if (!target) return ack?.({ error: 'Room not found' });
+      if (user.isGuest && target.id !== user.guestRoom) return ack?.({ error: 'Guests can only join the room they were invited to' });
       if (room?.id !== target.id) leaveRoom();
       room = target;
       socket.join(`room:${room.id}`);
