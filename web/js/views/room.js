@@ -109,7 +109,8 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   // ---------------------------------------------------------------- sync
   const sync = new SyncEngine({
     me,
-    onBlocked: (on) => unblock.classList.toggle('hidden', !on),
+    // The library player shows its own big “Tap to play”: no need for two.
+    onBlocked: (on) => unblock.classList.toggle('hidden', !on || !!document.querySelector('.needs-tap')),
     onRemoteChange: ({ type, by, position }) => {
       const text = type === 'pause' ? `${by.displayName} paused` : type === 'play' ? `${by.displayName} pressed play` : `${by.displayName} jumped to ${formatTime(position)}`;
       flash(type === 'pause' ? 'pause' : type === 'play' ? 'play' : 'sync', text);
@@ -605,6 +606,15 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     sync.setState(state);
     if (sourceKey(state.source) !== prevKey) applySource(state.source);
     titleSub.textContent = state.source?.title ? `· ${state.source.title}` : '';
+  });
+  let lastResyncNote = 0;
+  on('player:resync', (state) => {
+    if (sourceKey(state.source) !== sourceKey(sync.state?.source)) return;
+    const mine = Math.abs(sync.lastDrift ?? 0) > 1;
+    sync.resync(state);
+    const who = state.outOfSync || [];
+    if (mine) flash('sync', 'You were out of sync — caught up');
+    else if (who.length && Date.now() - lastResyncNote > 60000 && (lastResyncNote = Date.now())) flash('sync', `${who.length === 1 ? who[0].name : `${who.length} people`} out of sync — syncing everyone`);
   });
   on('chat:message', (m) => addMessage(m));
   on('chat:typing', ({ userId, displayName }) => {

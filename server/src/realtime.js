@@ -432,9 +432,37 @@ export function iceServers(userId) {
   return servers;
 }
 
+// ---------------------------------------------------------------- sync check
+/*
+ * Every 15 seconds the server compares where each viewer says they are with
+ * the room clock. If anyone is off (a phone that stalled, a tab that was in
+ * the background, a slow connection), everyone gets the room state again and
+ * jumps straight to the right spot.
+ */
+export const SYNC_CHECK_MS = Number(process.env.SYNC_CHECK_MS) || 15000;
+export function checkSync(now = Date.now()) {
+  for (const room of rooms.values()) {
+    const src = room.state.source;
+    if (!src || !room.members.size) continue;
+    const expected = currentPosition(room.state, now);
+    const tolerance = room.state.paused ? 1 : src.kind === 'library' ? 2 : 3;
+    const off = [];
+    for (const [socketId, m] of room.members) {
+      const st = m.status;
+      // No fresh report, an ad, or still loading: their own player is handling it.
+      if (!st || now - st.at > 10000 || st.ad || st.buffering) continue;
+      const pos = room.state.paused ? st.position : st.position + ((now - st.at) / 1000) * (room.state.rate || 1);
+      if (Math.abs(pos - expected) > tolerance) off.push({ socketId, name: m.user.displayName, off: Math.round((pos - expected) * 10) / 10 });
+    }
+    if (!off.length) continue;
+    io.to(`room:${room.id}`).emit('player:resync', { ...room.state, serverTime: now, outOfSync: off.map((o) => ({ name: o.name, off: o.off })) });
+  }
+}
+
 // ---------------------------------------------------------------- Socket.IO
 export function attachRealtime(server) {
   io = server;
+  setInterval(() => checkSync(), SYNC_CHECK_MS).unref();
 
   io.use((socket, next) => {
     const user = verifyToken(socket.handshake.auth?.token);

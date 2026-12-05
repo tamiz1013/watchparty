@@ -6,8 +6,13 @@
  * starts a new stream there.
  */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const AHEAD_SECONDS = 75; // stop reading this far ahead (the server pauses too)
-const KEEP_BEHIND = 30;
+// Phones give a page far less memory for video than computers do (Chrome on
+// Android can refuse more after a few tens of MB), so they read less ahead.
+export const IS_PHONE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.deviceMemory || 8) <= 4;
+const AHEAD_SECONDS = IS_PHONE ? 30 : 75; // stop reading this far ahead (the server pauses too)
+const AHEAD_BYTES = IS_PHONE ? 24e6 : 96e6; // ...or once this much is waiting to be played
+const MIN_AHEAD = 8; // always keep at least this many seconds ready
+const KEEP_BEHIND = IS_PHONE ? 10 : 30;
 
 export class MseStream {
   constructor(video, { mime, duration, urlFor, seekPoint, onError }) {
@@ -89,6 +94,7 @@ export class MseStream {
     this.controller = new AbortController();
     this.streamStart = start;
     this.streamStartedAt = Date.now();
+    this.streamBytes = 0;
     await this.op(() => {
       // A new stream brings its own init segment: reset the parser first.
       if (this.ms.readyState === 'open') this.sb.abort();
@@ -110,8 +116,9 @@ export class MseStream {
         if (gen !== this.gen) return reader.cancel().catch(() => {});
         if (done) break;
         await this.append(value, gen);
+        this.streamBytes += value.byteLength;
         // Do not run far ahead: memory stays small and the server idles.
-        while (gen === this.gen && this.bufferedEnd() - this.video.currentTime > AHEAD_SECONDS) await sleep(1000);
+        while (gen === this.gen && this.tooFarAhead()) await sleep(500);
       }
       if (gen === this.gen && this.duration && this.bufferedEnd() >= this.duration - 1.5) {
         await this.op(() => this.ms.readyState === 'open' && !this.sb.updating && this.ms.endOfStream());
@@ -127,18 +134,48 @@ export class MseStream {
     }
   }
 
+  /** Enough is waiting to be played: by time, and by memory (bytes per second of this stream). */
+  tooFarAhead() {
+    const ahead = this.bufferedEnd() - this.video.currentTime;
+    if (ahead <= MIN_AHEAD) return false;
+    if (ahead > AHEAD_SECONDS) return true;
+    const seconds = this.bufferedEnd() - this.streamStart;
+    const bytesPerSecond = seconds > 1 ? this.streamBytes / seconds : 0;
+    return ahead * bytesPerSecond > AHEAD_BYTES;
+  }
+
+  /** Free what has already been played (but keep a little for small rewinds). */
+  async evictPlayed(keep) {
+    const cut = this.video.currentTime - keep;
+    const b = this.video.buffered;
+    if (!b.length || cut - b.start(0) < 1) return false;
+    await this.op(() => this.sb.remove(0, cut));
+    return true;
+  }
+
+  /** Free ranges left over from an earlier stream that are not where we are playing. */
+  async evictElsewhere() {
+    const t = this.video.currentTime;
+    const b = this.video.buffered;
+    const stale = [];
+    for (let i = 0; i < b.length; i++) if (b.end(i) < t - 1 || b.start(i) > Math.max(t, this.streamStart ?? t) + 1) stale.push([b.start(i), b.end(i)]);
+    for (const [from, to] of stale) await this.op(() => this.sb.remove(from, to));
+    return stale.length > 0;
+  }
+
   async append(chunk, gen) {
-    for (let attempt = 0; attempt < 30 && gen === this.gen; attempt++) {
+    // Never drop a piece of the stream: a hole would freeze playback for good.
+    // When the browser's video memory is full, free what was played, or wait
+    // for playback to move on, then try the same piece again.
+    while (gen === this.gen) {
       try {
         await this.op(() => this.sb.appendBuffer(chunk));
-        // Drop what is long behind us.
         const b = this.video.buffered;
-        if (b.length && this.video.currentTime - b.start(0) > KEEP_BEHIND * 2) await this.op(() => this.sb.remove(0, this.video.currentTime - KEEP_BEHIND));
+        if (b.length && this.video.currentTime - b.start(0) > KEEP_BEHIND * 2) await this.evictPlayed(KEEP_BEHIND);
         return;
       } catch (err) {
         if (err.name !== 'QuotaExceededError') throw err;
-        await this.op(() => this.sb.remove(0, Math.max(0.1, this.video.currentTime - 5)));
-        await sleep(1000);
+        if (!(await this.evictPlayed(2).catch(() => false)) && !(await this.evictElsewhere().catch(() => false))) await sleep(500);
       }
     }
   }

@@ -1,6 +1,6 @@
 import { h, icon, formatTime, popupMenu, toast, PLAY_MARK } from '../ui.js';
 import { api, mediaUrl } from '../api.js';
-import { MseStream, streamMime } from './mse.js';
+import { MseStream, streamMime, IS_PHONE } from './mse.js';
 import { episodeLabel, saveProgress, progressOf } from '../episodes.js';
 import { applyOutput, audioEvents } from '../devices.js';
 
@@ -21,6 +21,29 @@ function mediaCanPlay(type) {
     /* ignore */
   }
   return document.createElement('video').canPlayType(type) === 'probably';
+}
+
+/**
+ * Browsers (Chrome on Android especially) can say yes to a format they then
+ * cannot decode in real time: the picture freezes with no error. Media
+ * Capabilities asks the decoder itself, at this size and frame rate.
+ */
+const decodeChecks = new Map();
+export function decodesSmoothly(play) {
+  if (!play || (play.vcodec === 'h264' && (play.bits || 8) <= 8) || !navigator.mediaCapabilities?.decodingInfo) return Promise.resolve(true);
+  const contentType = streamMime({ ...play, acodec: null }, 'copy');
+  const key = `${contentType}|${play.width}x${play.height}`;
+  if (!decodeChecks.has(key)) {
+    const query = { type: 'media-source', video: { contentType, width: play.width || 1920, height: play.height || 1080, bitrate: (play.height || 1080) >= 2000 ? 20e6 : 8e6, framerate: 24 } };
+    decodeChecks.set(
+      key,
+      navigator.mediaCapabilities
+        .decodingInfo(query)
+        .then((r) => r.supported && (r.smooth || !IS_PHONE))
+        .catch(() => true)
+    );
+  }
+  return decodeChecks.get(key);
 }
 
 /**
@@ -98,7 +121,23 @@ export class LocalPlayer {
 
     this.panel = h('div.ep-panel.hidden');
     this.upNext = h('div.up-next.hidden');
-    stage.append(this.video, this.loading, this.bigPlay, this.ui, this.panel, this.upNext);
+    // Shown when the browser will not start sound without a tap (phones mostly).
+    this.tapPlay = h(
+      'button.tap-play',
+      {
+        type: 'button',
+        onclick: (e) => {
+          e.stopPropagation();
+          this.stage.classList.remove('needs-tap');
+          this.wantPlay = true;
+          this.tryPlay();
+        },
+      },
+      h('span', { html: PLAY_MARK }),
+      'Tap to play'
+    );
+    stage.append(this.video, this.loading, this.bigPlay, this.tapPlay, this.ui, this.panel, this.upNext);
+    this.stallTimer = setInterval(() => this.watchStall(), 2500);
 
     const v = this.video;
     v.addEventListener('waiting', () => this.loading.classList.remove('hidden'));
@@ -271,7 +310,7 @@ export class LocalPlayer {
   // ---- user intents: apply locally, then tell the room
   userPlay() {
     this.flash('play');
-    this.video.play().catch(() => {});
+    this.tryPlay();
     this.cb.onUserAction?.({ type: 'play', position: this.pos() });
   }
   userPause() {
@@ -367,6 +406,13 @@ export class LocalPlayer {
     const seq = (this.loadSeq = (this.loadSeq || 0) + 1);
     const wasPlaying = play ?? !v.paused;
     this.loading.classList.remove('hidden');
+    if (this.mode !== 'transcode' && this.source.play && !this.fellBack && !(await decodesSmoothly(this.source.play))) {
+      this.mode = 'transcode';
+      this.height = this.fallbackHeight();
+      this.fellBack = true;
+      this.updateQualityButton();
+    }
+    if (seq !== this.loadSeq) return;
     this.mse?.destroy();
     this.mse = null;
     this.offset = 0;
@@ -403,7 +449,7 @@ export class LocalPlayer {
     if (seq !== this.loadSeq) return;
     this.renderCues();
     this.renderTime();
-    if (wasPlaying) v.play().catch(() => {});
+    if (wasPlaying) this.tryPlay();
   }
 
   updateQualityButton() {
@@ -438,12 +484,56 @@ export class LocalPlayer {
     this.startAt(this.pos());
   }
 
+  fallbackHeight() {
+    return Math.min(this.source?.play?.height || 1080, IS_PHONE ? 720 : 1080);
+  }
+
+  /** Start playing; if the browser blocks it (no tap yet), ask for a tap. */
+  tryPlay() {
+    return this.video.play().then(
+      () => this.stage.classList.remove('needs-tap'),
+      (err) => {
+        if (err?.name === 'NotAllowedError') {
+          this.stage.classList.add('needs-tap');
+          this.loading.classList.add('hidden');
+        }
+      }
+    );
+  }
+
+  /**
+   * Playing but the picture does not move (a decoder that gave up silently,
+   * or a stream that stopped): switch to a converted stream, or restart it.
+   */
+  watchStall() {
+    const v = this.video;
+    const t = v.currentTime;
+    const moving = Math.abs(t - (this.stall?.t ?? -1)) > 0.05;
+    if (moving || v.paused || v.seeking || v.ended || document.hidden || !this.source) {
+      this.stall = { t, since: Date.now(), tries: moving ? 0 : this.stall?.tries || 0 };
+      return;
+    }
+    const stuckFor = Date.now() - this.stall.since;
+    if (stuckFor < (this.mode === 'transcode' ? 25000 : 15000)) return;
+    this.stall = { t, since: Date.now(), tries: (this.stall.tries || 0) + 1 };
+    if (this.mode !== 'transcode' && this.source.play && !this.fellBack) {
+      this.fellBack = true;
+      this.mode = 'transcode';
+      this.height = this.fallbackHeight();
+      this.updateQualityButton();
+      toast('Playback got stuck on this device, so the server is converting the video for you', 'info', 6000);
+      this.startAt(this.pos(), { play: true });
+    } else if (this.stall.tries <= 2) {
+      this.startAt(this.pos(), { play: true });
+    }
+  }
+
   /** The device could not play it after all: let the server convert it. */
   onVideoError() {
     if (!this.source?.play || this.mode === 'transcode' || this.fellBack) return;
     this.fellBack = true;
     this.mode = 'transcode';
-    this.height = Math.min(this.source.play.height || 1080, 1080);
+    this.height = this.fallbackHeight();
     this.updateQualityButton();
     toast('This device cannot play that format, so the server is converting it for you', 'info', 5000);
     this.startAt(this.pos(), { play: !this.video.paused || this.wantPlay });
@@ -573,7 +663,7 @@ export class LocalPlayer {
 
   play() {
     this.wantPlay = true;
-    return this.video.play().catch(() => {});
+    return this.tryPlay();
   }
   pause() {
     this.wantPlay = false;
@@ -602,7 +692,8 @@ export class LocalPlayer {
     this.video.load();
     this.stage.removeEventListener('mousemove', this.onMove);
     clearTimeout(this.idleTimer);
-    for (const el of [this.video, this.loading, this.bigPlay, this.ui, this.panel, this.upNext]) el.remove();
-    this.stage.classList.remove('idle', 'show-ui');
+    clearInterval(this.stallTimer);
+    for (const el of [this.video, this.loading, this.bigPlay, this.tapPlay, this.ui, this.panel, this.upNext]) el.remove();
+    this.stage.classList.remove('idle', 'show-ui', 'needs-tap');
   }
 }

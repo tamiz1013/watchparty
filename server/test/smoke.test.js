@@ -28,7 +28,7 @@ const once = (s, ev) => new Promise((r) => s.once(ev, r));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 before(async () => {
-  server = spawn(process.execPath, ['src/index.js'], { env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, INVITE_CODE: INVITE }, stdio: 'pipe' });
+  server = spawn(process.execPath, ['src/index.js'], { env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, INVITE_CODE: INVITE, SYNC_CHECK_MS: '1000' }, stdio: 'pipe' });
   server.stderr.on('data', (d) => process.stderr.write(d));
   for (let i = 0; i < 50; i++) {
     try {
@@ -123,6 +123,29 @@ test('rooms, chat, sync and voice signalling between two clients', async () => {
   sb.emit('rtc:signal', { to: vb.peers[0].peerId, data: { sdp: { type: 'offer', sdp: 'x' } } });
   assert.equal((await sig).from, sb.id);
 
+  sa.close();
+  sb.close();
+});
+
+test('the sync check brings everyone back when someone drifts', async () => {
+  const sa = io(BASE, { auth: { token: alice.token }, transports: ['websocket'] });
+  const sb = io(BASE, { auth: { token: bob.token }, transports: ['websocket'] });
+  await Promise.all([once(sa, 'connect'), once(sb, 'connect')]);
+  await emit(sa, 'room:join', { roomId });
+  await emit(sb, 'room:join', { roomId });
+  const state = await emit(sa, 'player:request-state');
+  assert.ok(state.source, 'a video is loaded from the earlier test');
+  const now = state.paused ? state.position : state.position + (Date.now() - state.updatedAt) / 1000;
+  // In sync: nobody is told anything.
+  sb.emit('player:status', { position: now, buffering: false, drift: 0 });
+  const quiet = await Promise.race([once(sa, 'player:resync').then(() => 'resync'), new Promise((r) => setTimeout(() => r('quiet'), 1600))]);
+  assert.equal(quiet, 'quiet');
+  // Bob falls 30 seconds behind: everyone gets the room state again.
+  const resync = once(sa, 'player:resync');
+  sb.emit('player:status', { position: Math.max(0, now - 30), buffering: false, drift: -30 });
+  const got = await resync;
+  assert.equal(got.outOfSync[0].name, 'Bob');
+  assert.ok(got.source && typeof got.serverTime === 'number');
   sa.close();
   sb.close();
 });

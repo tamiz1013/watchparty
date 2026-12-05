@@ -34,7 +34,8 @@ Watch **your own video files, YouTube and YouTube Music** together with friends,
 - **People:** the **People** button lists everyone on the server, guests included, with who is online and which room they are in. Invite anyone to a room from there. Admins can **remove** any account or guest, which signs them out at once. Guests who have not been back for 30 days are tidied away.
 - **Voice, chat, reactions.** Voice needs an `https://` address (or `localhost`). Wear headphones so the movie doesn't echo.
 - **Microphone & speakers:** the ⚙ in the Voice panel (or **Settings → Audio**) picks the microphone, where friends' voices play and where the movie plays, with a level meter and test sound. Switching the microphone works mid-call. Safari and iPhones always use the system output.
-- **Sync:** whoever plays, pauses or seeks controls it for everyone, and the People tab shows who is in sync, behind or loading.
+- **Sync:** whoever plays, pauses or seeks controls it for everyone, and the People tab shows who is in sync, behind or loading. Every 15 seconds the server also checks everyone's position; if anyone has drifted, everybody gets the room clock again and jumps to the right spot.
+- **Phones:** players read less ahead so phone memory never fills up, check that the phone can really decode the format (otherwise the server converts it to 720p), switch to a converted stream by themselves if the picture freezes, and show **Tap to play** when the browser blocks autoplay.
 - **Keyboard (library videos):** `Space` play/pause, `←/→` ±5s, `J/L` ±10s, `N/P` next/previous episode, `M` mute, `C` subtitles, `F` fullscreen, `Enter` chat.
 
 ## Put it on a server

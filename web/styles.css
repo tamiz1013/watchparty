@@ -3468,3 +3468,35 @@ label.check input {
     aspect-ratio: 16 / 6;
   }
 }
+
+/* ---------------------------------------------------------------- tap to play (autoplay blocked) */
+.tap-play {
+  display: none;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  z-index: 4;
+  width: max-content;
+  height: max-content;
+  padding: 14px 22px 14px 16px;
+  border: 0;
+  border-radius: 999px;
+  align-items: center;
+  gap: 10px;
+  font: 700 15px var(--font);
+  color: #fff;
+  background: var(--grad);
+  box-shadow: 0 14px 40px rgba(192, 38, 211, 0.45);
+  cursor: pointer;
+}
+.tap-play svg {
+  width: 22px;
+  height: 22px;
+  fill: #fff;
+}
+.needs-tap .tap-play {
+  display: inline-flex;
+}
+.needs-tap .big-play {
+  display: none;
+}

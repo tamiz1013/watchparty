@@ -53,6 +53,18 @@ export class SyncEngine {
     this.tick();
   }
 
+  /**
+   * The server's 15-second check found someone out of sync: take the room
+   * state again and jump straight to the right spot (no gentle nudging).
+   */
+  resync(state) {
+    this.state = state;
+    this.force = true;
+    this.lastSeekAt = 0;
+    this.playAttempts = 0;
+    this.tick();
+  }
+
   /** The user did something on their own player. */
   async userAction({ type, position }) {
     if (!this.state?.source) return;
@@ -96,8 +108,10 @@ export class SyncEngine {
       const sinceSeek = Date.now() - this.lastSeekAt;
       const settle = isLocal ? 1200 : 3500;
 
-      if (sinceSeek > settle) {
-        const hard = isLocal ? (this.state.paused ? 0.25 : 2) : this.state.paused ? 1 : 1.75;
+      const force = this.force;
+      this.force = false;
+      if (force || sinceSeek > settle) {
+        const hard = force ? 0.5 : isLocal ? (this.state.paused ? 0.25 : 2) : this.state.paused ? 1 : 1.75;
         if (Math.abs(drift) > hard) {
           this.lastSeekAt = Date.now();
           this.player.setRate?.(1);
@@ -110,7 +124,7 @@ export class SyncEngine {
           this.player.setRate(rate);
         }
       }
-      this.report(s, drift);
+      this.report(s, drift, force);
     } finally {
       this.running = false;
     }
@@ -122,8 +136,8 @@ export class SyncEngine {
     this.onBlocked?.(on);
   }
 
-  report(s, drift) {
-    if (Date.now() - this.lastReport < 3000) return;
+  report(s, drift, now = false) {
+    if (!now && Date.now() - this.lastReport < 3000) return;
     this.lastReport = Date.now();
     getSocket()?.emit('player:status', {
       position: s.time || 0,
