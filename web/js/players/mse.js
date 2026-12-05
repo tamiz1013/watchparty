@@ -199,7 +199,7 @@ export function streamMime(play, mode) {
     if (play.vcodec === 'hevc') video = (play.bits || 8) > 8 ? 'hvc1.2.4.L153.B0' : 'hvc1.1.6.L153.B0';
     else if (play.vcodec === 'h264') video = /baseline/i.test(play.profile || '') ? 'avc1.42e01e' : /main/i.test(play.profile || '') ? 'avc1.4d401f' : 'avc1.640028';
     else if (play.vcodec === 'vp9') video = 'vp09.00.10.08';
-    else if (play.vcodec === 'av1') video = 'av01.0.08M.08';
+    else if (play.vcodec === 'av1') video = (play.bits || 8) > 8 ? 'av01.0.08M.10' : 'av01.0.08M.08';
   }
   return `video/mp4; codecs="${video}${play.acodec ? ', mp4a.40.2' : ''}"`;
 }

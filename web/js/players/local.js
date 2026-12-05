@@ -61,7 +61,7 @@ export function choosePlayback(play, quality = 'auto') {
     (v === 'h264' && (play.bits || 8) <= 8) ||
     (v === 'hevc' && mediaCanPlay(`video/mp4; codecs="${(play.bits || 8) > 8 ? 'hvc1.2.4.L153.B0' : 'hvc1.1.6.L153.B0'}"`)) ||
     (v === 'vp9' && mediaCanPlay('video/webm; codecs="vp9"')) ||
-    (v === 'av1' && mediaCanPlay('video/mp4; codecs="av01.0.08M.08"'));
+    (v === 'av1' && mediaCanPlay(`video/mp4; codecs="av01.0.08M.${(play.bits || 8) > 8 ? '10' : '08'}"`));
   if (!videoOk) return { mode: 'transcode', height };
   const audioOk = !play.acodec || ['aac', 'mp3'].includes(play.acodec) || (play.container === 'webm' && ['opus', 'vorbis'].includes(play.acodec));
   const containerOk = play.container === 'mp4' || (play.container === 'webm' && ['vp9', 'av1'].includes(v));
