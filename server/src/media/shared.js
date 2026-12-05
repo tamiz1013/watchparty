@@ -507,6 +507,12 @@ export async function serveLive(req, res, row) {
     return res.status(503).json({ error: 'The server is busy converting other videos. Try “Original” quality or wait a moment.' });
   }
   const abs = sharedAbs(row.ext_path);
+  // Sound and picture in step: ffmpeg's fragmented MP4 started every track at
+  // zero on its own, which dropped a file's audio delay and left pictures with
+  // B-frames a few frames late. frag_discont writes each track's real start,
+  // negative_cts_offsets puts a B-frame picture at its true time without an
+  // edit list (browsers ignore those here), and make_non_negative moves
+  // everything together so no time is below zero.
   // Audio is always made stereo AAC: tiny cost, plays everywhere, and 5.1
   // tracks sound right on laptop speakers and headphones.
   const audioArgs = !e.a ? [] : ['-map', `0:${e.a.idx}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k'];
@@ -525,7 +531,8 @@ export async function serveLive(req, res, row) {
     '-i', abs,
     '-map', `0:${e.v.idx}`, ...videoArgs, ...audioArgs,
     '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
-    '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '2000000',
+    '-avoid_negative_ts', 'make_non_negative',
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof+frag_discont+negative_cts_offsets', '-frag_duration', '2000000',
     '-f', 'mp4', 'pipe:1',
   ];
   const child = spawn(config.ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });

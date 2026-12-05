@@ -43,6 +43,8 @@ export class MseStream {
     await new Promise((resolve) => this.ms.addEventListener('sourceopen', resolve, { once: true }));
     if (this.duration) this.ms.duration = this.duration;
     this.sb = this.ms.addSourceBuffer(this.mime);
+    this.onWaiting = () => this.skipSmallGap();
+    this.video.addEventListener('waiting', this.onWaiting);
     this.sb.mode = 'segments';
   }
 
@@ -70,7 +72,7 @@ export class MseStream {
     // Already here, or the stream we just started will reach t shortly.
     const coming = this.streamStart !== null && t >= this.streamStart && t - Math.max(this.streamStart, this.bufferedEnd()) < 20 && Date.now() - this.streamStartedAt < 15000;
     if (have || coming) {
-      this.video.currentTime = t;
+      this.video.currentTime = have && t < have.start ? have.start + 0.001 : t;
       return;
     }
     let start = t;
@@ -163,6 +165,23 @@ export class MseStream {
     return stale.length > 0;
   }
 
+  /**
+   * A stream can begin a few frames after where we asked (the server keeps
+   * sound and picture in step by starting both at their real times). The
+   * browser waits forever at a gap, so step over a small one.
+   */
+  skipSmallGap() {
+    const t = this.video.currentTime;
+    const b = this.video.buffered;
+    for (let i = 0; i < b.length; i++) if (b.start(i) <= t && t < b.end(i)) return;
+    for (let i = 0; i < b.length; i++) {
+      if (b.start(i) > t && b.start(i) - t < 0.5) {
+        this.video.currentTime = b.start(i) + 0.001;
+        return;
+      }
+    }
+  }
+
   async append(chunk, gen) {
     // Never drop a piece of the stream: a hole would freeze playback for good.
     // When the browser's video memory is full, free what was played, or wait
@@ -170,6 +189,7 @@ export class MseStream {
     while (gen === this.gen) {
       try {
         await this.op(() => this.sb.appendBuffer(chunk));
+        this.skipSmallGap();
         const b = this.video.buffered;
         if (b.length && this.video.currentTime - b.start(0) > KEEP_BEHIND * 2) await this.evictPlayed(KEEP_BEHIND);
         return;
@@ -182,6 +202,7 @@ export class MseStream {
 
   destroy() {
     this.gen++;
+    if (this.onWaiting) this.video.removeEventListener('waiting', this.onWaiting);
     this.controller?.abort();
     try {
       if (this.ms?.readyState === 'open') this.ms.endOfStream();
