@@ -8,7 +8,7 @@ import { h, icon, modal, toast } from './ui.js';
  * Safari and iPhones always play through the system output.
  */
 const KEY = 'watchparty.audio.v1';
-const DEFAULTS = { micId: '', voiceOutId: '', movieOutId: '', processing: true };
+const DEFAULTS = { micId: '', voiceOutId: '', movieOutId: '', processing: true, voiceGate: true };
 
 export const audioPrefs = { ...DEFAULTS };
 try {
@@ -110,6 +110,7 @@ export function openAudioSettings() {
   const micNote = h('p.hint');
   const allowBtn = h('button.btn.sm.hidden', { type: 'button', onclick: () => allowAndRefresh() }, icon('mic'), 'Show device names');
   const processing = h('input', { type: 'checkbox', checked: audioPrefs.processing !== false, onchange: () => setAudioPrefs({ processing: processing.checked }) || startPreview() });
+  const gateBox = h('input', { type: 'checkbox', checked: audioPrefs.voiceGate !== false, onchange: () => setAudioPrefs({ voiceGate: gateBox.checked }) });
 
   const testBtn = (select) => h('button.btn.sm', { type: 'button', title: 'Play a test sound', onclick: () => playTestSound(select.value) }, icon('volume'), 'Test');
 
@@ -126,7 +127,7 @@ export function openAudioSettings() {
       'section',
       h('h4', 'Microphone'),
       canUseMic
-        ? [h('div.field', h('div.row.device-row', micSelect, allowBtn)), meter, micNote, h('label.check', processing, h('span', 'Clean up my voice (noise suppression and echo cancellation)'))]
+        ? [h('div.field', h('div.row.device-row', micSelect, allowBtn)), meter, micNote, h('label.check', processing, h('span', 'Clean up my voice (noise suppression and echo cancellation)')), h('label.check', gateBox, h('span', 'Only send my voice while I talk', h('small.hint', 'Keeps the movie from your speakers out of the call, so friends don’t hear it twice.')))]
         : h('p.hint', 'Voice chat needs a secure (https) address.')
     ),
     h('section', h('h4', 'Speakers / headphones'), outputRows, h('p.hint', '🎧 Headphones stop the movie from echoing back to your friends.'))

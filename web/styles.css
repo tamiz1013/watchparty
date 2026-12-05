@@ -3500,3 +3500,8 @@ label.check input {
 .needs-tap .big-play {
   display: none;
 }
+label.check span small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+}

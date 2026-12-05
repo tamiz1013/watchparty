@@ -1,5 +1,6 @@
 import { getSocket, request } from './api.js';
-import { openMic, applyOutput, audioEvents } from './devices.js';
+import { openMic, applyOutput, audioEvents, audioPrefs } from './devices.js';
+import { VoiceGate } from './voicegate.js';
 
 /**
  * Group voice chat: a WebRTC mesh (everyone connects to everyone), which is
@@ -28,6 +29,7 @@ export class Voice extends EventTarget {
     // Settings → Audio: switch the microphone live, move voices to the new output.
     this.onPrefs = (e) => {
       if (e.detail.some((k) => k === 'micId' || k === 'processing')) this.switchMic();
+      if (e.detail.includes('voiceGate')) this.gate?.setEnabled(audioPrefs.voiceGate !== false);
       if (e.detail.includes('voiceOutId')) for (const p of this.peers.values()) applyOutput(p.audio, 'voice');
     };
     audioEvents.addEventListener('change', this.onPrefs);
@@ -39,8 +41,10 @@ export class Voice extends EventTarget {
     this.switching = true;
     try {
       const next = await openMic();
-      const track = next.getAudioTracks()[0];
       if (!this.active) return next.getTracks().forEach((t) => t.stop());
+      const oldGate = this.gate;
+      this.gate = this.makeGate(next);
+      const track = this.gate.track;
       for (const p of this.peers.values()) {
         const sender = p.pc.getSenders().find((s) => s.track?.kind === 'audio') || p.pc.getSenders()[0];
         if (sender) await sender.replaceTrack(track).catch(() => {});
@@ -49,8 +53,7 @@ export class Voice extends EventTarget {
       this.stream = next;
       this.watchTrack();
       this.applyMute();
-      this.stopLevelMeter();
-      this.startLevelMeter();
+      oldGate?.destroy();
       old?.getTracks().forEach((t) => t.stop());
       this.emitChange();
     } catch (err) {
@@ -73,9 +76,9 @@ export class Voice extends EventTarget {
   async join() {
     if (this.active) return;
     this.stream = await openMic();
+    this.gate = this.makeGate(this.stream);
     this.watchTrack();
     this.applyMute();
-    this.startLevelMeter();
     const { peers, iceServers } = await request('voice:join');
     this.iceServers = iceServers;
     this.active = true;
@@ -90,7 +93,8 @@ export class Voice extends EventTarget {
     for (const id of [...this.peers.keys()]) this.closePeer(id);
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
-    this.stopLevelMeter();
+    this.gate?.destroy();
+    this.gate = null;
     this.active = false;
     this.speaking = false;
     this.emitChange();
@@ -132,7 +136,8 @@ export class Voice extends EventTarget {
     const peer = { pc, audio: null, pending: [], makingOffer: false };
     this.peers.set(peerId, peer);
 
-    for (const track of this.stream?.getTracks() || []) pc.addTrack(track, this.stream);
+    // What friends hear: the microphone after the voice gate.
+    if (this.gate) pc.addTrack(this.gate.track, this.gate.stream);
 
     pc.onicecandidate = ({ candidate }) => {
       if (candidate) getSocket()?.emit('rtc:signal', { to: peerId, data: { candidate } });
@@ -202,38 +207,18 @@ export class Voice extends EventTarget {
     this.emitChange();
   }
 
-  startLevelMeter() {
-    const ctx = new AudioContext();
-    const src = ctx.createMediaStreamSource(this.stream);
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 512;
-    src.connect(analyser);
-    const data = new Uint8Array(analyser.fftSize);
-    let loudFor = 0;
-    let quietFor = 0;
-    this.meter = { ctx, timer: null };
-    this.meter.timer = setInterval(() => {
-      analyser.getByteTimeDomainData(data);
-      let sum = 0;
-      for (const v of data) sum += (v - 128) ** 2;
-      const rms = Math.sqrt(sum / data.length);
-      const loud = rms > 6 && !this.muted;
-      loudFor = loud ? loudFor + 1 : 0;
-      quietFor = loud ? 0 : quietFor + 1;
-      const next = this.speaking ? quietFor < 6 : loudFor >= 2;
-      if (next !== this.speaking) {
+  /** Microphone → voice gate (keeps the movie out) → friends; also drives the speaking dot. */
+  makeGate(stream) {
+    return new VoiceGate(stream, {
+      enabled: audioPrefs.voiceGate !== false,
+      onSpeaking: (on) => {
+        const next = on && !this.muted;
+        if (next === this.speaking) return;
         this.speaking = next;
         this.sendState();
         this.emitChange();
-      }
-    }, 60);
-  }
-
-  stopLevelMeter() {
-    if (!this.meter) return;
-    clearInterval(this.meter.timer);
-    this.meter.ctx.close().catch(() => {});
-    this.meter = null;
+      },
+    });
   }
 
   destroy() {
