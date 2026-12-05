@@ -57,9 +57,12 @@ export class SyncEngine {
    * The server's 15-second check found someone out of sync: take the room
    * state again and jump straight to the right spot (no gentle nudging).
    */
-  resync(state) {
+  resync(state, { realign = false } = {}) {
     this.state = state;
     this.force = true;
+    // Seek even when the position is right: a fresh seek makes the browser
+    // line sound and picture up again.
+    this.realign = realign;
     this.lastSeekAt = 0;
     this.playAttempts = 0;
     this.tick();
@@ -109,10 +112,12 @@ export class SyncEngine {
       const settle = isLocal ? 1200 : 3500;
 
       const force = this.force;
+      const realign = this.realign;
       this.force = false;
+      this.realign = false;
       if (force || sinceSeek > settle) {
         const hard = force ? 0.5 : isLocal ? (this.state.paused ? 0.25 : 2) : this.state.paused ? 1 : 1.75;
-        if (Math.abs(drift) > hard) {
+        if (realign || Math.abs(drift) > hard) {
           this.lastSeekAt = Date.now();
           this.player.setRate?.(1);
           // Streaming sites need a moment to rebuffer after a seek: aim slightly ahead.

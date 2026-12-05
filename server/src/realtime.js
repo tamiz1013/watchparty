@@ -440,20 +440,26 @@ export function iceServers(userId) {
  * jumps straight to the right spot.
  */
 export const SYNC_CHECK_MS = Number(process.env.SYNC_CHECK_MS) || 15000;
+/** Members whose last report puts them away from the room clock. */
+function outOfSync(room, now) {
+  const src = room.state.source;
+  const expected = currentPosition(room.state, now);
+  const tolerance = room.state.paused ? 1 : src.kind === 'library' ? 2 : 3;
+  const off = [];
+  for (const [socketId, m] of room.members) {
+    const st = m.status;
+    // No fresh report, an ad, or still loading: their own player is handling it.
+    if (!st || now - st.at > 10000 || st.ad || st.buffering) continue;
+    const pos = room.state.paused ? st.position : st.position + ((now - st.at) / 1000) * (room.state.rate || 1);
+    if (Math.abs(pos - expected) > tolerance) off.push({ socketId, name: m.user.displayName, off: Math.round((pos - expected) * 10) / 10 });
+  }
+  return off;
+}
+
 export function checkSync(now = Date.now()) {
   for (const room of rooms.values()) {
-    const src = room.state.source;
-    if (!src || !room.members.size) continue;
-    const expected = currentPosition(room.state, now);
-    const tolerance = room.state.paused ? 1 : src.kind === 'library' ? 2 : 3;
-    const off = [];
-    for (const [socketId, m] of room.members) {
-      const st = m.status;
-      // No fresh report, an ad, or still loading: their own player is handling it.
-      if (!st || now - st.at > 10000 || st.ad || st.buffering) continue;
-      const pos = room.state.paused ? st.position : st.position + ((now - st.at) / 1000) * (room.state.rate || 1);
-      if (Math.abs(pos - expected) > tolerance) off.push({ socketId, name: m.user.displayName, off: Math.round((pos - expected) * 10) / 10 });
-    }
+    if (!room.state.source || !room.members.size) continue;
+    const off = outOfSync(room, now);
     if (!off.length) continue;
     io.to(`room:${room.id}`).emit('player:resync', { ...room.state, serverTime: now, outOfSync: off.map((o) => ({ name: o.name, off: o.off })) });
   }
@@ -647,6 +653,19 @@ export function attachRealtime(server) {
         at: Date.now(),
       };
       socket.to(`room:${room.id}`).emit('member:status', { socketId: socket.id, userId: user.id, status: m.status });
+    });
+
+    // Sync button: everyone who drifted jumps back to the room's position.
+    socket.on('player:sync-now', (ack) => {
+      if (!room?.state.source) return ack?.({ error: 'Nothing is playing' });
+      const now = Date.now();
+      const state = { ...room.state, serverTime: now };
+      const off = outOfSync(room, now).filter((o) => o.socketId !== socket.id);
+      if (now - (room.lastSyncNow || 0) > 2000) {
+        room.lastSyncNow = now;
+        socket.to(`room:${room.id}`).emit('player:resync', { ...state, manual: true, by: user.displayName });
+      }
+      ack?.({ ...state, outOfSync: off.map((o) => ({ name: o.name, off: o.off })) });
     });
 
     socket.on('player:request-state', (ack) => {

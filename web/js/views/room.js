@@ -93,6 +93,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     h('div.title', privacyEl, h('span.room-name', '…'), titleSub),
     h('div.spacer'),
     connEl,
+    h('button.btn.sm.sync-now', { title: 'Sync now: fix sound and picture, and catch up with friends', onclick: () => syncNow() }, icon('sync'), h('span', 'Sync')),
     h('button.btn.sm.primary', { onclick: (e) => openSourceMenu(e.currentTarget) }, icon('play'), 'Watch'),
     h('button.btn.sm', { onclick: () => openLibrary({ onPlay: playMedia }) }, icon('library'), 'Library'),
     h('button.btn.sm', { title: 'Invite to this room', onclick: (e) => invite(e.currentTarget) }, icon('share'), 'Invite'),
@@ -117,6 +118,27 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     },
   });
 
+  /**
+   * Sync button: take the room's position from the server, jump there with a
+   * fresh seek (which also lines sound and picture up again), and have the
+   * server bring every friend who drifted back in step.
+   */
+  let lastSyncNow = 0;
+  async function syncNow() {
+    if (!sync.state?.source) return toast('Nothing is playing yet');
+    if (Date.now() - lastSyncNow < 2000) return;
+    lastSyncNow = Date.now();
+    flash('sync', 'Syncing…');
+    try {
+      const state = await request('player:sync-now');
+      sync.resync(state, { realign: true });
+      flash('sync', state.outOfSync?.length ? `Synced — caught up ${state.outOfSync.map((o) => o.name).join(', ')}` : 'Synced with everyone');
+    } catch (err) {
+      sync.resync(sync.state, { realign: true });
+      flash('sync', 'Synced sound and picture');
+    }
+  }
+
   function flash(ic, text) {
     overlay.querySelectorAll('.sync-flash').forEach((e) => e.remove());
     const el = h('div.sync-flash', icon(ic), text);
@@ -132,6 +154,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
       localPlayer = new LocalPlayer(stage, {
         onUserAction: (a) => sync.userAction(a),
         onFullscreen: () => setTheater(!theater),
+        onSync: () => syncNow(),
         // Previous / next / picked episode: switch for the whole room.
         onPick: (m, { autoplay }) => load({ kind: 'library', mediaId: m.id, title: m.title, autoplay }),
       });
@@ -429,7 +452,16 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
 
   // ---------------------------------------------------------------- voice
   const voice = new Voice();
-  voice.addEventListener('change', () => renderVoice());
+  // Remember (for this tab only) that we are in voice, so a reload rejoins.
+  const voiceKey = `wp.voice.${roomId}`;
+  const forgetVoice = () => sessionStorage.removeItem(voiceKey);
+  voice.addEventListener('change', () => {
+    if (voice.active) sessionStorage.setItem(voiceKey, JSON.stringify({ muted: voice.muted, deafened: voice.deafened }));
+    renderVoice();
+  });
+  const unlockVoice = () => voice.unlockAudio();
+  document.addEventListener('pointerdown', unlockVoice, true);
+  document.addEventListener('keydown', unlockVoice, true);
 
   function renderVoice() {
     const inVoice = members.filter((m) => m.inVoice);
@@ -466,7 +498,10 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
           'div.row',
           h(`button.btn.sm${voice.muted ? '.on-red' : ''}`, { title: 'Mute (⌘D)', onclick: () => voice.toggleMute() }, icon(voice.muted ? 'micOff' : 'mic'), voice.muted ? 'Unmute' : 'Mute'),
           h(`button.btn.sm${voice.deafened ? '.on-red' : ''}`, { title: 'Deafen', onclick: () => voice.toggleDeafen() }, icon(voice.deafened ? 'headphonesOff' : 'headphones'), voice.deafened ? 'Undeafen' : 'Deafen'),
-          h('button.btn.sm.on-red', { title: 'Leave voice', onclick: () => voice.leave() }, icon('phoneOff'))
+          h('button.btn.sm.on-red', { title: 'Leave voice', onclick: () => {
+              forgetVoice();
+              voice.leave();
+            } }, icon('phoneOff'))
         )
       );
     }
@@ -476,11 +511,30 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     return h('button.btn.icon.xs.ghost.devices-btn', { title: 'Microphone and speakers', onclick: () => openAudioSettings() }, icon('settings'));
   }
 
+  /** After a reload: back into voice, muted or deafened as before. */
+  async function rejoinVoice() {
+    let saved = null;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(voiceKey) || 'null');
+    } catch {
+      /* ignore */
+    }
+    if (!saved || voice.active) return;
+    await joinVoice();
+    if (!voice.active) return;
+    if (saved.deafened) voice.toggleDeafen();
+    else if (saved.muted) voice.toggleMute();
+    setTimeout(() => {
+      if (voice.active && voice.audioLocked) toast('Back in voice. Tap anywhere to hear your friends', 'info', 6000);
+    }, 1500);
+  }
+
   async function joinVoice() {
     try {
       await voice.join();
     } catch (err) {
       voice.leave();
+      forgetVoice();
       if (err.name === 'NotAllowedError') toast('Microphone permission was denied', 'error');
       else if (err.name === 'NotFoundError') toast('No microphone found', 'error');
       else toast(err.message || 'Could not join voice', 'error');
@@ -610,6 +664,11 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   let lastResyncNote = 0;
   on('player:resync', (state) => {
     if (sourceKey(state.source) !== sourceKey(sync.state?.source)) return;
+    if (state.manual) {
+      sync.resync(state);
+      if (state.by) flash('sync', `${state.by} pressed Sync — everyone caught up`);
+      return;
+    }
     const mine = Math.abs(sync.lastDrift ?? 0) > 1;
     sync.resync(state);
     const who = state.outOfSync || [];
@@ -707,6 +766,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   function leave() {
     if (left) return;
     left = true;
+    forgetVoice();
     destroy();
     socket.emit('room:leave');
     onLeave();
@@ -718,6 +778,8 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     document.removeEventListener('fullscreenchange', onBrowserFs);
     clearInterval(peopleTimer);
     clearInterval(clockTimer);
+    document.removeEventListener('pointerdown', unlockVoice, true);
+    document.removeEventListener('keydown', unlockVoice, true);
     voice.destroy();
     sync.destroy();
     localPlayer?.destroy();
@@ -763,6 +825,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
       return () => {};
     }
   }
+  rejoinVoice();
   // Came from watching alone: bring the video along, paused where you were.
   if (startWith && !sync.state?.source) {
     await load(startWith);

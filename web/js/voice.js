@@ -100,6 +100,19 @@ export class Voice extends EventTarget {
     this.emitChange();
   }
 
+  /**
+   * Browsers keep a page's sound off until it is touched once, and after a
+   * reload voice rejoins before that. Call on the first tap or key press.
+   */
+  unlockAudio() {
+    if (this.gate?.ctx.state === 'suspended') this.gate.ctx.resume().catch(() => {});
+    for (const p of this.peers.values()) if (p.audio?.srcObject && p.audio.paused) p.audio.play().catch(() => {});
+  }
+
+  get audioLocked() {
+    return this.gate?.ctx.state === 'suspended' || [...this.peers.values()].some((p) => p.audio?.srcObject && p.audio.paused);
+  }
+
   toggleMute() {
     this.muted = !this.muted;
     if (!this.muted && this.deafened) this.deafened = false;

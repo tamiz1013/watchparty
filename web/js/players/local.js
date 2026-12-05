@@ -94,10 +94,10 @@ function parseVtt(text) {
 export class LocalPlayer {
   kind = 'local';
 
-  constructor(stage, { onUserAction, onFullscreen, onPick }) {
+  constructor(stage, { onUserAction, onFullscreen, onPick, onSync }) {
     this.stage = stage;
     // onPick(media, { autoplay }): play another video of the playlist.
-    this.cb = { onUserAction, onFullscreen, onPick };
+    this.cb = { onUserAction, onFullscreen, onPick, onSync };
     this.playlist = { list: [], index: -1, folderName: null };
     this.source = null;
     this.offset = 0; // live streams start part-way through the movie
@@ -225,6 +225,7 @@ export class LocalPlayer {
     });
     e.subsBtn = h('button.btn.icon.hidden', { title: 'Subtitles (c)', onclick: () => this.toggleSubtitles() }, icon('subtitles'));
     e.fsBtn = h('button.btn.icon', { title: 'Fullscreen (f)', onclick: () => this.cb.onFullscreen?.() }, icon('fullscreen'));
+    e.syncBtn = h('button.btn.icon', { title: 'Sync now: fix sound and picture, and catch up with friends (s)', onclick: () => this.cb.onSync?.() }, icon('sync'));
     e.qualityBtn = h('button.btn.sm.ghost.quality.hidden', { title: 'Quality', onclick: (ev) => this.openQualityMenu(ev.currentTarget) }, 'Original');
 
     const pct = (ev) => {
@@ -257,7 +258,7 @@ export class LocalPlayer {
     return h(
       'div.player-ui',
       e.seek,
-      h('div.controls', e.prevBtn, e.playBtn, e.nextBtn, e.back, e.fwd, e.time, e.epBtn, e.title, e.qualityBtn, e.subsBtn, e.muteBtn, e.volume, e.fsBtn)
+      h('div.controls', e.prevBtn, e.playBtn, e.nextBtn, e.back, e.fwd, e.time, e.epBtn, e.title, e.qualityBtn, e.subsBtn, e.syncBtn, e.muteBtn, e.volume, e.fsBtn)
     );
   }
 
@@ -338,6 +339,7 @@ export class LocalPlayer {
     else if (k === 'm') this.video.muted = !this.video.muted;
     else if (k === 'c') this.toggleSubtitles();
     else if (k === 'f') this.cb.onFullscreen?.();
+    else if (k === 's') this.cb.onSync?.();
     else if (k === 'n') this.pickOffset(1);
     else if (k === 'p') this.pickOffset(-1);
     else if (k === 'escape' && !this.panel.classList.contains('hidden')) this.togglePanel(false);
@@ -395,7 +397,9 @@ export class LocalPlayer {
   }
 
   seekPointFor(t) {
-    if (this.mode !== 'copy') return Promise.resolve(t);
+    // Converted streams start on a 2-second grid, so friends' phones in the
+    // same room ask for the same stream and the server makes it only once.
+    if (this.mode !== 'copy') return Promise.resolve(Math.max(0, Math.floor(t / 2) * 2));
     if (t < 0.5) return Promise.resolve(0);
     return api(`/api/media/${this.source.mediaId}/seekpoint?t=${t.toFixed(3)}&mode=copy`).then((r) => r.start);
   }

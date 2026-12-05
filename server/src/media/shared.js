@@ -497,15 +497,97 @@ export async function seekPoint(row, t, mode) {
 
 let liveTranscodes = 0;
 
+// Phones in the same room ask for the same converted stream at the same
+// moment. Converting is the heaviest thing the server does, so they share one
+// ffmpeg: whoever comes second gets what was already made, then the rest live.
+const sharedFeeds = new Map(); // `${media}|${height}|${start}` -> feed
+const REPLAY_LIMIT = 48e6; // keep this much of a shared stream for late joiners
+
+function openFeed(args, { counted, key, title }) {
+  const child = spawn(config.ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const feed = { child, key, subs: new Set(), chunks: [], bytes: 0, replayable: !!key, finished: false, killed: false };
+  if (counted) liveTranscodes++;
+  if (key) sharedFeeds.set(key, feed);
+  const forget = () => {
+    if (key && sharedFeeds.get(key) === feed) sharedFeeds.delete(key);
+  };
+  const done = () => {
+    if (feed.finished) return;
+    feed.finished = true;
+    forget();
+    if (counted) liveTranscodes--;
+  };
+  let errText = '';
+  child.stderr.on('data', (d) => (errText = (errText + d).slice(-2000)));
+  child.on('error', done);
+  child.on('close', (code) => {
+    done();
+    if (code && !feed.killed && errText) console.error(`[stream] ${title}: ${errText.trim().split('\n').pop()}`);
+    for (const res of feed.subs) res.end();
+  });
+  child.stdout.on('data', (chunk) => {
+    if (feed.replayable) {
+      feed.chunks.push(chunk);
+      feed.bytes += chunk.length;
+      if (feed.bytes > REPLAY_LIMIT) {
+        feed.replayable = false;
+        feed.chunks = [];
+        forget();
+      }
+    }
+    let full = false;
+    for (const res of feed.subs) if (!res.write(chunk)) full = true;
+    // Go at the pace of the slowest viewer (they watch together anyway); the
+    // browser stops reading when it has enough, and ffmpeg then waits too.
+    if (full) {
+      child.stdout.pause();
+      const waiting = [...feed.subs].filter((res) => res.writableNeedDrain);
+      let left = waiting.length;
+      if (!left) return child.stdout.resume();
+      for (const res of waiting) {
+        const one = () => {
+          res.off('drain', one);
+          res.off('close', one);
+          if (--left === 0 && !feed.finished) child.stdout.resume();
+        };
+        res.on('drain', one);
+        res.on('close', one);
+      }
+    }
+  });
+  return feed;
+}
+
+function subscribe(feed, res) {
+  feed.subs.add(res);
+  for (const chunk of feed.chunks) res.write(chunk);
+  res.on('close', () => {
+    feed.subs.delete(res);
+    if (!feed.subs.size && !feed.finished) {
+      feed.killed = true;
+      feed.replayable = false;
+      if (feed.key && sharedFeeds.get(feed.key) === feed) sharedFeeds.delete(feed.key);
+      feed.child.kill('SIGKILL');
+    }
+  });
+}
+
 /** Fragmented MP4 produced on the fly from `start` seconds. */
 export async function serveLive(req, res, row) {
   const e = safeJson(row.ext_info);
   const mode = req.query.mode === 'transcode' ? 'transcode' : 'copy';
   const start = Math.max(0, Number(req.query.start) || 0);
   const height = Math.max(240, Math.min(2160, Number(req.query.h) || 1080));
-  if (mode === 'transcode' && liveTranscodes >= config.maxLiveTranscodes) {
+  const key = mode === 'transcode' ? `${row.id}|${height}|${start.toFixed(3)}` : null;
+  const existing = key && sharedFeeds.get(key);
+  const share = existing && existing.replayable && !existing.finished && !existing.killed ? existing : null;
+  if (mode === 'transcode' && !share && liveTranscodes >= config.maxLiveTranscodes) {
     return res.status(503).json({ error: 'The server is busy converting other videos. Try “Original” quality or wait a moment.' });
   }
+  res.setHeader('Content-Type', 'video/mp4');
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'HEAD') return res.end();
+  if (share) return subscribe(share, res);
   const abs = sharedAbs(row.ext_path);
   // Sound and picture in step: ffmpeg's fragmented MP4 started every track at
   // zero on its own, which dropped a file's audio delay and left pictures with
@@ -523,7 +605,9 @@ export async function serveLive(req, res, row) {
       : [
           '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-maxrate', maxrate, '-bufsize', maxrate.replace('M', '') * 2 + 'M',
           '-g', '48', '-keyint_min', '48', '-sc_threshold', '0', '-profile:v', 'high',
-          '-vf', `${toneMap(e.v.hdr, await zscaleAvailable())}scale=-2:'min(${height},ih)',format=yuv420p`,
+          // Shrink first (bilinear is plenty for a phone screen), then the
+          // rest of the work happens on the small picture.
+          '-vf', `scale=-2:'min(${height},ih)':flags=bilinear,${toneMap(e.v.hdr, await zscaleAvailable())}format=yuv420p`,
         ];
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
@@ -535,28 +619,7 @@ export async function serveLive(req, res, row) {
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof+frag_discont+negative_cts_offsets', '-frag_duration', '2000000',
     '-f', 'mp4', 'pipe:1',
   ];
-  const child = spawn(config.ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  if (mode === 'transcode') liveTranscodes++;
-  let finished = false;
-  const done = () => {
-    if (finished) return;
-    finished = true;
-    if (mode === 'transcode') liveTranscodes--;
-  };
-  let errText = '';
-  child.stderr.on('data', (d) => (errText = (errText + d).slice(-2000)));
-  child.on('close', (code) => {
-    done();
-    if (code && !res.writableEnded && !res.destroyed && errText) console.error(`[stream] ${row.title}: ${errText.trim().split('\n').pop()}`);
-  });
-  child.on('error', done);
-  res.on('close', () => {
-    if (!finished) child.kill('SIGKILL');
-  });
-  res.setHeader('Content-Type', 'video/mp4');
-  res.setHeader('Cache-Control', 'no-store');
-  if (req.method === 'HEAD') return res.end();
-  child.stdout.pipe(res);
+  subscribe(openFeed(args, { counted: mode === 'transcode', key, title: row.title }), res);
 }
 
 // ------------------------------------------------------------------ subtitles

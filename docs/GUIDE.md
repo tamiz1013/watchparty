@@ -127,11 +127,12 @@ grep INVITE_CODE .env                                    # setup code (first acc
 
 **Every movie night**
 1. Everyone opens the address and joins the same **room** (or opens the room link you send).
-2. Click **Join voice** and put on **headphones**, so the movie doesn't echo into your mic. ⌘D / Ctrl+D mutes.
+2. Click **Join voice** and put on **headphones**, so the movie doesn't echo into your mic. ⌘D / Ctrl+D mutes. Reloading the page puts you back in voice by itself (muted if you were).
 3. Pick something:
    - **Our Library**: **Watch together** on any movie or episode.
    - **YouTube / YouTube Music**: paste a link. It arrives paused, so say "ready?" and press play.
 4. Anyone can play, pause or seek, and it happens for everyone, with a note showing who did it.
 5. Theater mode (⛶) goes fullscreen; chat and reactions float over the movie. Press **Enter** to chat.
 6. Someone stuttering? They pick 720p or 480p in the quality menu. The **People** tab shows who is behind or loading.
-7. On a phone, the first tap may show "Click to join the watch party": tap it once so the browser allows sound.
+7. Sound and picture feel off, or someone is behind? Press **Sync** (⟳ in the top bar or the player, or the **s** key): you jump back to the room's spot with sound and picture lined up, and anyone who drifted catches up too.
+8. On a phone, the first tap may show "Click to join the watch party": tap it once so the browser allows sound.

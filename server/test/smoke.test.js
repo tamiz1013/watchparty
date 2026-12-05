@@ -150,6 +150,26 @@ test('the sync check brings everyone back when someone drifts', async () => {
   sb.close();
 });
 
+test('the Sync button catches up friends who drifted', async () => {
+  const sa = io(BASE, { auth: { token: alice.token }, transports: ['websocket'] });
+  const sb = io(BASE, { auth: { token: bob.token }, transports: ['websocket'] });
+  await Promise.all([once(sa, 'connect'), once(sb, 'connect')]);
+  await emit(sa, 'room:join', { roomId });
+  await emit(sb, 'room:join', { roomId });
+  const state = await emit(sa, 'player:request-state');
+  const now = state.paused ? state.position : state.position + (Date.now() - state.updatedAt) / 1000;
+  sb.emit('player:status', { position: Math.max(0, now - 30), buffering: false, drift: -30 });
+  await sleep(100);
+  const told = new Promise((r) => sb.on('player:resync', (s) => s.manual && r(s)));
+  const res = await emit(sa, 'player:sync-now');
+  assert.ok(res.source && typeof res.serverTime === 'number', 'the presser gets the room state');
+  assert.deepEqual(res.outOfSync.map((o) => o.name), ['Bob']);
+  const got = await told;
+  assert.equal(got.by, 'Alice');
+  sa.close();
+  sb.close();
+});
+
 test('only moderators and admins change the library; the admin appoints moderators', async () => {
   // A plain member can watch but not upload, delete, move or make folders.
   for (const [p, method, body] of [
