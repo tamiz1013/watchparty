@@ -36,7 +36,7 @@ export class VoiceGate {
    * @param {MediaStream} mic the raw microphone
    * @param {{ enabled?: boolean, onSpeaking?: (on: boolean) => void, movie?: () => HTMLMediaElement | null }} opts
    */
-  constructor(mic, { enabled = true, onSpeaking, movie } = {}) {
+  constructor(mic, { enabled = true, onSpeaking, movie, inputGain = 1 } = {}) {
     this.enabled = enabled;
     this.onSpeaking = onSpeaking;
     this.findMovie = movie || (() => document.querySelector('.stage video'));
@@ -44,13 +44,17 @@ export class VoiceGate {
     this.ctx.resume?.().catch(() => {});
 
     this.micSource = this.ctx.createMediaStreamSource(mic);
+    // Microphone volume (Settings → Audio), before everything else.
+    this.input = this.ctx.createGain();
+    this.input.gain.value = inputGain;
     this.micAnalyser = this.ctx.createAnalyser();
     this.micAnalyser.fftSize = 1024;
     this.gain = this.ctx.createGain();
     this.gain.gain.value = enabled ? 0 : 1;
     this.dest = this.ctx.createMediaStreamDestination();
-    this.micSource.connect(this.micAnalyser);
-    this.micSource.connect(this.gain).connect(this.dest);
+    this.micSource.connect(this.input);
+    this.input.connect(this.micAnalyser);
+    this.input.connect(this.gain).connect(this.dest);
     this.micBuf = new Float32Array(this.micAnalyser.fftSize);
 
     this.movieAnalyser = this.ctx.createAnalyser();
@@ -75,6 +79,10 @@ export class VoiceGate {
   }
   get stream() {
     return this.dest.stream;
+  }
+
+  setInputGain(v) {
+    this.input.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03);
   }
 
   setEnabled(on) {

@@ -127,7 +127,7 @@ grep INVITE_CODE .env                                    # setup code (first acc
 
 **Every movie night**
 1. Everyone opens the address and joins the same **room** (or opens the room link you send).
-2. Click **Join voice** and put on **headphones**, so the movie doesn't echo into your mic. ⌘D / Ctrl+D mutes. Reloading the page puts you back in voice by itself (muted if you were).
+2. Click **Join voice** and put on **headphones**, so the movie doesn't echo into your mic. ⌘D / Ctrl+D mutes. Reloading the page puts you back in voice by itself (muted if you were). Too quiet or too loud? The ⚙ next to Voice has **Microphone volume** (how loud friends hear you) and **Friends' voices volume** (how loud you hear them), each 0–200%.
 3. Pick something:
    - **Our Library**: **Watch together** on any movie or episode.
    - **YouTube / YouTube Music**: paste a link. It arrives paused, so say "ready?" and press play.

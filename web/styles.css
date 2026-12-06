@@ -3564,3 +3564,28 @@ label.check span small {
   border-color: rgba(245, 158, 11, 0.5);
   background: rgba(245, 158, 11, 0.12);
 }
+
+/* ---------------------------------------------------------------- volume sliders */
+.level-field label {
+  display: flex;
+  justify-content: space-between;
+}
+.level-value {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+.level-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.level-row > svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--text-2);
+}
+.level-slider {
+  flex: 1;
+  accent-color: var(--accent);
+}

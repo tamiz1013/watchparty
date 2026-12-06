@@ -8,7 +8,7 @@ import { h, icon, modal, toast } from './ui.js';
  * Safari and iPhones always play through the system output.
  */
 const KEY = 'watchparty.audio.v1';
-const DEFAULTS = { micId: '', voiceOutId: '', movieOutId: '', processing: true, voiceGate: true };
+const DEFAULTS = { micId: '', voiceOutId: '', movieOutId: '', processing: true, voiceGate: true, micGain: 1, voiceVolume: 1 };
 
 export const audioPrefs = { ...DEFAULTS };
 try {
@@ -112,6 +112,24 @@ export function openAudioSettings() {
   const processing = h('input', { type: 'checkbox', checked: audioPrefs.processing !== false, onchange: () => setAudioPrefs({ processing: processing.checked }) || startPreview() });
   const gateBox = h('input', { type: 'checkbox', checked: audioPrefs.voiceGate !== false, onchange: () => setAudioPrefs({ voiceGate: gateBox.checked }) });
 
+  // Volume sliders: 0–200%, 100% = as the browser gives it.
+  const level = (key, label, hint) => {
+    const out = h('span.level-value');
+    const input = h('input.level-slider', { type: 'range', min: '0', max: '200', step: '5', 'aria-label': label });
+    const show = () => (out.textContent = `${Math.round((Number(audioPrefs[key]) || 0) * 100)}%`);
+    input.value = String(Math.round((Number.isFinite(Number(audioPrefs[key])) ? Number(audioPrefs[key]) : 1) * 100));
+    input.addEventListener('input', () => {
+      setAudioPrefs({ [key]: Number(input.value) / 100 });
+      show();
+      if (key === 'micGain' && preview) preview.gain.gain.value = Number(input.value) / 100;
+    });
+    const reset = h('button.btn.xs.ghost', { type: 'button', title: 'Back to 100%', onclick: () => ((input.value = '100'), input.dispatchEvent(new Event('input'))) }, 'Reset');
+    show();
+    return h('div.field.level-field', h('label', label, out), h('div.row.level-row', icon(key === 'micGain' ? 'mic' : 'volume'), input, reset), hint ? h('span.hint', hint) : null);
+  };
+  const micLevel = level('micGain', 'Microphone volume', 'How loud friends hear you. Watch the bar below while you speak.');
+  const voiceLevel = level('voiceVolume', 'Friends’ voices volume', 'Above 100% makes quiet friends louder. The movie’s own volume is on the player.');
+
   const testBtn = (select) => h('button.btn.sm', { type: 'button', title: 'Play a test sound', onclick: () => playTestSound(select.value) }, icon('volume'), 'Test');
 
   const outputRows = canChooseOutput
@@ -127,10 +145,10 @@ export function openAudioSettings() {
       'section',
       h('h4', 'Microphone'),
       canUseMic
-        ? [h('div.field', h('div.row.device-row', micSelect, allowBtn)), meter, micNote, h('label.check', processing, h('span', 'Clean up my voice (noise suppression and echo cancellation)')), h('label.check', gateBox, h('span', 'Only send my voice while I talk', h('small.hint', 'Keeps the movie from your speakers out of the call, so friends don’t hear it twice.')))]
+        ? [h('div.field', h('div.row.device-row', micSelect, allowBtn)), micLevel, meter, micNote, h('label.check', processing, h('span', 'Clean up my voice (noise suppression and echo cancellation)')), h('label.check', gateBox, h('span', 'Only send my voice while I talk', h('small.hint', 'Keeps the movie from your speakers out of the call, so friends don’t hear it twice.')))]
         : h('p.hint', 'Voice chat needs a secure (https) address.')
     ),
-    h('section', h('h4', 'Speakers / headphones'), outputRows, h('p.hint', '🎧 Headphones stop the movie from echoing back to your friends.'))
+    h('section', h('h4', 'Speakers / headphones'), voiceLevel, outputRows, h('p.hint', '🎧 Headphones stop the movie from echoing back to your friends.'))
   );
 
   function fill(select, list, current, kind) {
@@ -177,14 +195,16 @@ export function openAudioSettings() {
     const ctx = new AudioContext();
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 512;
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    const data = new Uint8Array(analyser.fftSize);
-    preview = { stream, ctx, raf: 0 };
+    const gain = ctx.createGain();
+    gain.gain.value = Number.isFinite(Number(audioPrefs.micGain)) ? Number(audioPrefs.micGain) : 1;
+    ctx.createMediaStreamSource(stream).connect(gain).connect(analyser);
+    const data = new Float32Array(analyser.fftSize);
+    preview = { stream, ctx, gain, raf: 0 };
     const draw = () => {
-      analyser.getByteTimeDomainData(data);
+      analyser.getFloatTimeDomainData(data); // float: shows levels above 100% too
       let sum = 0;
-      for (const v of data) sum += (v - 128) ** 2;
-      const rms = Math.sqrt(sum / data.length);
+      for (const v of data) sum += v * v;
+      const rms = Math.sqrt(sum / data.length) * 128;
       meterFill.style.width = `${Math.min(100, rms * 3.2)}%`;
       if (preview) preview.raf = requestAnimationFrame(draw);
     };
@@ -197,8 +217,8 @@ export function openAudioSettings() {
   navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
 
   modal({
-    title: 'Audio devices',
-    description: 'Choose the microphone you talk into and where you hear your friends and the movie. Saved on this device.',
+    title: 'Audio',
+    description: 'Your microphone, how loud you and your friends are, and where you hear them and the movie. Saved on this device.',
     wide: true,
     body,
     actions: [{ label: 'Done', kind: 'primary', submit: true }],

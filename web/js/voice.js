@@ -2,6 +2,10 @@ import { getSocket, request } from './api.js';
 import { openMic, applyOutput, audioEvents, audioPrefs } from './devices.js';
 import { VoiceGate } from './voicegate.js';
 
+const clampLevel = (v, d = 1) => (Number.isFinite(Number(v)) ? Math.max(0, Math.min(2, Number(v))) : d);
+const micGain = () => clampLevel(audioPrefs.micGain);
+const voiceVolume = () => clampLevel(audioPrefs.voiceVolume);
+
 /**
  * Group voice chat: a WebRTC mesh (everyone connects to everyone), which is
  * ideal for a group of friends (up to ~8). Audio goes peer-to-peer; the
@@ -30,7 +34,12 @@ export class Voice extends EventTarget {
     this.onPrefs = (e) => {
       if (e.detail.some((k) => k === 'micId' || k === 'processing')) this.switchMic();
       if (e.detail.includes('voiceGate')) this.gate?.setEnabled(audioPrefs.voiceGate !== false);
-      if (e.detail.includes('voiceOutId')) for (const p of this.peers.values()) applyOutput(p.audio, 'voice');
+      if (e.detail.includes('voiceOutId')) {
+        for (const p of this.peers.values()) applyOutput(p.audio, 'voice');
+        this.outCtx?.setSinkId?.(audioPrefs.voiceOutId || '').catch(() => {});
+      }
+      if (e.detail.includes('micGain')) this.gate?.setInputGain(micGain());
+      if (e.detail.some((k) => k === 'voiceVolume' || k === 'voiceOutId')) this.applyVolume();
     };
     audioEvents.addEventListener('change', this.onPrefs);
   }
@@ -106,11 +115,12 @@ export class Voice extends EventTarget {
    */
   unlockAudio() {
     if (this.gate?.ctx.state === 'suspended') this.gate.ctx.resume().catch(() => {});
+    if (this.outCtx?.state === 'suspended') this.outCtx.resume().catch(() => {});
     for (const p of this.peers.values()) if (p.audio?.srcObject && p.audio.paused) p.audio.play().catch(() => {});
   }
 
   get audioLocked() {
-    return this.gate?.ctx.state === 'suspended' || [...this.peers.values()].some((p) => p.audio?.srcObject && p.audio.paused);
+    return this.gate?.ctx.state === 'suspended' || (this.outCtx?.state === 'suspended' && [...this.peers.values()].some((p) => p.node)) || [...this.peers.values()].some((p) => p.audio?.srcObject && p.audio.paused);
   }
 
   toggleMute() {
@@ -136,7 +146,48 @@ export class Voice extends EventTarget {
   }
 
   applyDeafen() {
-    for (const p of this.peers.values()) if (p.audio) p.audio.muted = this.deafened;
+    this.applyVolume();
+  }
+
+  /**
+   * Friends' voices volume. At 100% each voice plays straight from its
+   * <audio> element. Any other level goes through Web Audio (the element stays
+   * attached but silent), which is the only way to go above 100% and the only
+   * way to turn voices down on an iPhone.
+   */
+  applyVolume() {
+    const v = voiceVolume();
+    // Web Audio can only reach a chosen speaker where AudioContext.setSinkId exists.
+    const canMix = typeof AudioContext !== 'undefined' && (!audioPrefs.voiceOutId || 'setSinkId' in AudioContext.prototype);
+    const mix = canMix && Math.abs(v - 1) > 0.001;
+    if (mix && !this.outCtx) {
+      this.outCtx = new AudioContext();
+      this.outGain = this.outCtx.createGain();
+      this.outGain.connect(this.outCtx.destination);
+      if (audioPrefs.voiceOutId) this.outCtx.setSinkId?.(audioPrefs.voiceOutId).catch(() => {});
+      this.outCtx.resume().catch(() => {});
+    }
+    if (this.outGain) this.outGain.gain.value = this.deafened ? 0 : v;
+    for (const p of this.peers.values()) {
+      if (!p.audio) continue;
+      const stream = p.audio.srcObject;
+      if (mix && stream) {
+        if (p.mixed !== stream) {
+          p.node?.disconnect();
+          p.node = this.outCtx.createMediaStreamSource(stream);
+          p.node.connect(this.outGain);
+          p.mixed = stream;
+        }
+        p.audio.muted = true;
+        p.audio.volume = 1;
+      } else {
+        p.node?.disconnect();
+        p.node = null;
+        p.mixed = null;
+        p.audio.muted = this.deafened;
+        p.audio.volume = canMix ? 1 : Math.min(1, v); // no Web Audio route: turn down only
+      }
+    }
   }
 
   sendState() {
@@ -161,8 +212,8 @@ export class Voice extends EventTarget {
         peer.audio.autoplay = true;
       }
       peer.audio.srcObject = streams[0];
-      peer.audio.muted = this.deafened;
       applyOutput(peer.audio, 'voice');
+      this.applyVolume();
       peer.audio.play().catch(() => {});
     };
     pc.onconnectionstatechange = () => {
@@ -213,6 +264,7 @@ export class Voice extends EventTarget {
     const peer = this.peers.get(peerId);
     if (!peer) return;
     peer.pc.close();
+    peer.node?.disconnect();
     if (peer.audio) {
       peer.audio.srcObject = null;
     }
@@ -224,6 +276,7 @@ export class Voice extends EventTarget {
   makeGate(stream) {
     return new VoiceGate(stream, {
       enabled: audioPrefs.voiceGate !== false,
+      inputGain: micGain(),
       onSpeaking: (on) => {
         const next = on && !this.muted;
         if (next === this.speaking) return;
@@ -236,6 +289,8 @@ export class Voice extends EventTarget {
 
   destroy() {
     this.leave();
+    this.outCtx?.close().catch(() => {});
+    this.outCtx = null;
     audioEvents.removeEventListener('change', this.onPrefs);
     const socket = getSocket();
     for (const [ev, fn] of Object.entries(this.handlers)) socket?.off(ev, fn);
