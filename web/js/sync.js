@@ -23,7 +23,20 @@ export class SyncEngine {
     this.lastSeekAt = 0;
     this.lastReport = 0;
     this.lastDrift = null;
+    // My own offset from the room, in seconds (+ ahead, − behind). Only this
+    // device plays shifted; everything sent to the server is room time.
+    this.offset = 0;
     this.timer = setInterval(() => this.tick(), 1000);
+  }
+
+  /** Shift my own video against the room (−5 s … +5 s, 0.1 s steps). */
+  setOffset(seconds) {
+    const v = Math.round(Math.max(-5, Math.min(5, Number(seconds) || 0)) * 10) / 10;
+    if (v === this.offset) return v;
+    this.offset = v;
+    // Jump straight to the new spot instead of drifting there slowly.
+    if (this.state?.source) this.resync(this.state, { realign: true });
+    return v;
   }
 
   setPlayer(player) {
@@ -71,6 +84,7 @@ export class SyncEngine {
   /** The user did something on their own player. */
   async userAction({ type, position }) {
     if (!this.state?.source) return;
+    position = Math.max(0, position - this.offset); // my player is shifted; the room is not
     // Optimistic update so the drift loop does not fight the user.
     const now = clock.now();
     const local = { ...this.state, position, updatedAt: now };
@@ -94,7 +108,7 @@ export class SyncEngine {
         this.report(s, null);
         return;
       }
-      const target = this.expected();
+      const target = Math.max(0, this.expected() + this.offset);
       const isLocal = this.player.kind === 'local';
       const duration = Number.isFinite(s.duration) && s.duration > 0 ? s.duration : Infinity;
 
@@ -145,7 +159,7 @@ export class SyncEngine {
     if (!now && Date.now() - this.lastReport < 3000) return;
     this.lastReport = Date.now();
     getSocket()?.emit('player:status', {
-      position: s.time || 0,
+      position: Math.max(0, (s.time || 0) - this.offset),
       buffering: !!s.buffering || !s.ready,
       ad: !!s.ad,
       drift,

@@ -94,10 +94,10 @@ function parseVtt(text) {
 export class LocalPlayer {
   kind = 'local';
 
-  constructor(stage, { onUserAction, onFullscreen, onPick, onSync }) {
+  constructor(stage, { onUserAction, onFullscreen, onPick, onSync, onOffset }) {
     this.stage = stage;
     // onPick(media, { autoplay }): play another video of the playlist.
-    this.cb = { onUserAction, onFullscreen, onPick, onSync };
+    this.cb = { onUserAction, onFullscreen, onPick, onSync, onOffset };
     this.playlist = { list: [], index: -1, folderName: null };
     this.source = null;
     this.offset = 0; // live streams start part-way through the movie
@@ -225,6 +225,7 @@ export class LocalPlayer {
     });
     e.subsBtn = h('button.btn.icon.hidden', { title: 'Subtitles (c)', onclick: () => this.toggleSubtitles() }, icon('subtitles'));
     e.fsBtn = h('button.btn.icon', { title: 'Fullscreen (f)', onclick: () => this.cb.onFullscreen?.() }, icon('fullscreen'));
+    e.offsetBtn = h('button.btn.icon.offset-btn', { title: 'My offset: play my video earlier or later than the room', onclick: (ev) => this.cb.onOffset?.(ev.currentTarget) }, icon('offset'));
     e.syncBtn = h('button.btn.icon', { title: 'Sync now: fix sound and picture, and catch up with friends (s)', onclick: () => this.cb.onSync?.() }, icon('sync'));
     e.qualityBtn = h('button.btn.sm.ghost.quality.hidden', { title: 'Quality', onclick: (ev) => this.openQualityMenu(ev.currentTarget) }, 'Original');
 
@@ -258,7 +259,7 @@ export class LocalPlayer {
     return h(
       'div.player-ui',
       e.seek,
-      h('div.controls', e.prevBtn, e.playBtn, e.nextBtn, e.back, e.fwd, e.time, e.epBtn, e.title, e.qualityBtn, e.subsBtn, e.syncBtn, e.muteBtn, e.volume, e.fsBtn)
+      h('div.controls', e.prevBtn, e.playBtn, e.nextBtn, e.back, e.fwd, e.time, e.epBtn, e.title, e.qualityBtn, e.subsBtn, e.offsetBtn, e.syncBtn, e.muteBtn, e.volume, e.fsBtn)
     );
   }
 

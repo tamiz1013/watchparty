@@ -85,6 +85,8 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   const peopleBody = h('div.tab-body.hidden', peopleList);
   const sidebar = h('aside.sidebar', voicePanel, h('div.tabs', tabChat, tabPeople), chatBody, peopleBody);
 
+  const offsetLabel = h('span', 'Offset');
+  const offsetBtn = h('button.btn.sm.offset-btn', { title: 'My offset: play my video earlier or later than the room', onclick: (e) => openOffset(e.currentTarget) }, icon('offset'), offsetLabel);
   const sidebarBtn = h('button.btn.icon.sm.ghost', { title: 'Show / hide chat (⌘⇧C)', onclick: () => toggleSidebar() }, icon('sidebar'));
   const topbar = h(
     'div.topbar',
@@ -93,6 +95,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     h('div.title', privacyEl, h('span.room-name', '…'), titleSub),
     h('div.spacer'),
     connEl,
+    offsetBtn,
     h('button.btn.sm.sync-now', { title: 'Sync now: fix sound and picture, and catch up with friends', onclick: () => syncNow() }, icon('sync'), h('span', 'Sync')),
     h('button.btn.sm.primary', { onclick: (e) => openSourceMenu(e.currentTarget) }, icon('play'), 'Watch'),
     h('button.btn.sm', { onclick: () => openLibrary({ onPlay: playMedia }) }, icon('library'), 'Library'),
@@ -117,6 +120,61 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
       flash(type === 'pause' ? 'pause' : type === 'play' ? 'play' : 'sync', text);
     },
   });
+
+  // ---------------------------------------------------------------- my offset
+  // Play my own video a little earlier or later than everyone else, e.g.
+  // when a friend's voice reaches me a second late: move myself behind until
+  // their reactions land with the picture. Saved per room on this device.
+  const offsetKey = `wp.offset.${roomId}`;
+  const fmtOffset = (v) => (v === 0 ? '0.0 s' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} s`);
+  const describeOffset = (v) => (v === 0 ? 'In step with the room' : v > 0 ? `${Math.abs(v).toFixed(1)} s ahead of the room` : `${Math.abs(v).toFixed(1)} s behind the room`);
+  function setOffset(v, { quiet = false } = {}) {
+    const next = sync.setOffset(v);
+    if (next) localStorage.setItem(offsetKey, String(next));
+    else localStorage.removeItem(offsetKey);
+    offsetLabel.textContent = next ? fmtOffset(next) : 'Offset';
+    document.querySelectorAll('.offset-btn').forEach((b) => b.classList.toggle('active', next !== 0));
+    document.querySelectorAll('.offset-pop').forEach((p) => p.update?.());
+    if (!quiet) flash('offset', `You: ${describeOffset(next)}`);
+    return next;
+  }
+
+  function openOffset(anchor) {
+    document.querySelectorAll('.menu').forEach((m) => m.remove());
+    const value = h('div.offset-value');
+    const note = h('div.offset-note');
+    const slider = h('input', { type: 'range', min: '-5', max: '5', step: '0.1', 'aria-label': 'My offset in seconds' });
+    slider.addEventListener('input', () => setOffset(Number(slider.value), { quiet: true }));
+    const step = (d) => h('button.btn.sm', { onclick: () => setOffset(sync.offset + d, { quiet: true }) }, `${d > 0 ? '+' : '−'}${Math.abs(d)}`);
+    const pop = h(
+      'div.menu.offset-pop',
+      h('div.offset-head', icon('offset'), h('b', 'My offset'), value),
+      slider,
+      h('div.offset-scale', h('span', '−5 s behind'), h('span', '0'), h('span', '+5 s ahead')),
+      h('div.offset-steps', step(-1), step(-0.1), h('button.btn.sm', { onclick: () => setOffset(0, { quiet: true }) }, 'Reset'), step(0.1), step(1)),
+      note,
+      h('div.offset-help', 'Only your screen moves. Friend’s voice reaching you late? Move yourself behind until their reactions match the picture. Keys: [ and ]')
+    );
+    pop.update = () => {
+      value.textContent = fmtOffset(sync.offset);
+      note.textContent = describeOffset(sync.offset);
+      slider.value = String(sync.offset);
+    };
+    pop.update();
+    document.body.append(pop);
+    const r = anchor.getBoundingClientRect();
+    const w = pop.offsetWidth;
+    const below = r.bottom + 6 + pop.offsetHeight < window.innerHeight;
+    pop.style.top = `${below ? r.bottom + 6 : Math.max(8, r.top - pop.offsetHeight - 6)}px`;
+    pop.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
+    const away = (e) => {
+      if (!pop.contains(e.target) && !anchor.contains(e.target)) {
+        pop.remove();
+        document.removeEventListener('pointerdown', away, true);
+      }
+    };
+    setTimeout(() => document.addEventListener('pointerdown', away, true));
+  }
 
   /**
    * Sync button: take the room's position from the server, jump there with a
@@ -155,6 +213,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
         onUserAction: (a) => sync.userAction(a),
         onFullscreen: () => setTheater(!theater),
         onSync: () => syncNow(),
+        onOffset: (anchor) => openOffset(anchor),
         // Previous / next / picked episode: switch for the whole room.
         onPick: (m, { autoplay }) => load({ kind: 'library', mediaId: m.id, title: m.title, autoplay }),
       });
@@ -210,7 +269,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     if (source.kind === 'library') {
       const p = ensureLocal();
       // Start the stream where the room is, not at 0 (matters for live streams).
-      p.load({ ...source, position: sync.state?.source ? Math.max(0, sync.expected()) : 0 });
+      p.load({ ...source, position: sync.state?.source ? Math.max(0, sync.expected() + sync.offset) : 0 });
       sync.setPlayer(p);
       playlistFor(source.mediaId)
         .then((pl) => localPlayer === p && p.source?.mediaId === source.mediaId && p.setPlaylist(pl))
@@ -741,6 +800,11 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     }
     if (e.key === 'Escape' && theater) return setTheater(false);
     if (typing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.modal-backdrop, .drawer')) return;
+    if (e.key === '[' || e.key === ']') {
+      e.preventDefault();
+      setOffset(sync.offset + (e.key === ']' ? 0.1 : -0.1));
+      return;
+    }
     if (e.key === 'Enter') {
       if (sidebarHidden) toggleSidebar(false);
       setTab('chat');
@@ -826,6 +890,8 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     }
   }
   rejoinVoice();
+  const savedOffset = Number(localStorage.getItem(offsetKey)) || 0;
+  if (savedOffset) setOffset(savedOffset, { quiet: true });
   // Came from watching alone: bring the video along, paused where you were.
   if (startWith && !sync.state?.source) {
     await load(startWith);
