@@ -16,7 +16,7 @@ const QUALITIES = [
 
 function mediaCanPlay(type) {
   try {
-    if (window.MediaSource?.isTypeSupported?.(type)) return true;
+    if ((window.ManagedMediaSource || window.MediaSource)?.isTypeSupported?.(type)) return true;
   } catch {
     /* ignore */
   }
@@ -394,7 +394,8 @@ export class LocalPlayer {
 
   liveUrl(start) {
     const q = this.mode === 'transcode' ? `&h=${this.height || 1080}` : '';
-    return `${mediaUrl(this.source.mediaId, 'live')}&mode=${this.mode}&start=${start.toFixed(3)}${q}`;
+    // abs=1 asks for the movie's own times; the plain fallback below needs zero.
+    return `${mediaUrl(this.source.mediaId, 'live')}&mode=${this.mode}&start=${start.toFixed(3)}${q}${this.mse ? '&abs=1' : ''}`;
   }
 
   seekPointFor(t) {
@@ -436,6 +437,7 @@ export class LocalPlayer {
           urlFor: (start) => this.liveUrl(start),
           seekPoint: (x) => this.seekPointFor(x),
           onError: (err) => toast(err.message, 'error', 6000),
+          absolute: true,
         });
         this.mse = mse;
         await mse.open();
@@ -443,6 +445,8 @@ export class LocalPlayer {
         await mse.seek(t);
       } else {
         // No Media Source (old browsers): a plain converted stream from t.
+        // iPhones refuse such a stream (they need ranges), so say what helps.
+        if (/iPhone|iPod/.test(navigator.userAgent)) toast('This iPhone is too old a version for server videos: update to iOS 17.1 or newer', 'error', 10000);
         this.mode = 'transcode';
         this.height ||= 720;
         this.restarting = true;

@@ -578,7 +578,13 @@ export async function serveLive(req, res, row) {
   const mode = req.query.mode === 'transcode' ? 'transcode' : 'copy';
   const start = Math.max(0, Number(req.query.start) || 0);
   const height = Math.max(240, Math.min(2160, Number(req.query.h) || 1080));
-  const key = mode === 'transcode' ? `${row.id}|${height}|${start.toFixed(3)}` : null;
+  // abs=1: the stream carries the movie's own times (the player puts it at
+  // offset 0), so it is placed right however far back ffmpeg had to start.
+  // ffmpeg starts a copied picture at the keyframe *before* the one asked for
+  // when the video has B-frames (it seeks a little early), which put the
+  // stream a whole keyframe gap late, behind a hole the player waited at.
+  const absolute = req.query.abs === '1';
+  const key = mode === 'transcode' ? `${row.id}|${height}|${start.toFixed(3)}${absolute ? '|abs' : ''}` : null;
   const existing = key && sharedFeeds.get(key);
   const share = existing && existing.replayable && !existing.finished && !existing.killed ? existing : null;
   if (mode === 'transcode' && !share && liveTranscodes >= config.maxLiveTranscodes) {
@@ -615,6 +621,7 @@ export async function serveLive(req, res, row) {
     '-i', abs,
     '-map', `0:${e.v.idx}`, ...videoArgs, ...audioArgs,
     '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
+    ...(absolute ? ['-copyts', ...(e.startTime ? ['-output_ts_offset', String(-e.startTime)] : [])] : []),
     '-avoid_negative_ts', 'make_non_negative',
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof+frag_discont+negative_cts_offsets', '-frag_duration', '2000000',
     '-f', 'mp4', 'pipe:1',

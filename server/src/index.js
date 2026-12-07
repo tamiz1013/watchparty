@@ -1,6 +1,7 @@
 import express from 'express';
 import http from 'node:http';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import cors from 'cors';
@@ -71,15 +72,41 @@ try {
     /* web client unavailable */
   }
 }
+/** A short fingerprint of everything in web/: it changes when any file does. */
+function webBuildId(dir) {
+  const hash = crypto.createHash('sha1');
+  const walk = (d) => {
+    for (const name of fs.readdirSync(d).sort()) {
+      const full = path.join(d, name);
+      const st = fs.statSync(full);
+      if (st.isDirectory()) walk(full);
+      else hash.update(`${path.relative(dir, full)}\0`).update(fs.readFileSync(full));
+    }
+  };
+  walk(dir);
+  return hash.digest('hex').slice(0, 10);
+}
 const webIndex = path.join(config.webDir, 'index.html');
 const hasWeb = fs.existsSync(webIndex);
 if (socketIoEsm && fs.existsSync(socketIoEsm)) {
   app.get('/node_modules/socket.io-client/dist/socket.io.esm.min.js', (req, res) => res.sendFile(socketIoEsm, { maxAge: '1d' }));
 }
 if (hasWeb) {
+  // The page loads its code from /b/<build>/..., a path that changes whenever
+  // a file in web/ changes. Caches (Cloudflare keeps /js for hours, phones
+  // keep it longer) can then hold it for good, and every deploy reaches every
+  // device on its next page load.
+  const build = webBuildId(config.webDir);
+  app.use(`/b/${build}`, express.static(config.webDir, { index: false, maxAge: '365d', immutable: true }));
+  app.use('/b/:other', (req, res) => res.redirect(302, req.originalUrl.replace(/^\/b\/[^/]+/, '')));
   app.use(express.static(config.webDir, { index: false, maxAge: 0 }));
   // Deep paths (/join/<room>) need a base so relative asset URLs still resolve.
-  const page = () => fs.readFileSync(webIndex, 'utf8').replace('<head>', '<head>\n    <base href="/" />');
+  const page = () =>
+    fs
+      .readFileSync(webIndex, 'utf8')
+      .replace('<head>', '<head>\n    <base href="/" />')
+      .replace('href="/styles.css"', `href="/b/${build}/styles.css"`)
+      .replace('src="/js/app.js"', `src="/b/${build}/js/app.js"`);
   app.get(['/', '/join/:roomId', '/room/:roomId', '/watch/:mediaId'], (req, res) => res.type('html').set('Cache-Control', 'no-cache').send(page()));
 } else {
   app.get('/', (req, res) => res.type('text').send(`${config.serverName} server is running. The website files (web/) were not found.`));

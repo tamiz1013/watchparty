@@ -13,9 +13,36 @@ const AHEAD_SECONDS = IS_PHONE ? 30 : 75; // stop reading this far ahead (the se
 const AHEAD_BYTES = IS_PHONE ? 24e6 : 96e6; // ...or once this much is waiting to be played
 const MIN_AHEAD = 8; // always keep at least this many seconds ready
 const KEEP_BEHIND = IS_PHONE ? 10 : 30;
+// iPhones (iOS 17.1+) have no MediaSource, only Apple's ManagedMediaSource:
+// the same thing, except the browser may free buffered video on its own and
+// says when it wants more ("streaming").
+// Where both exist (Mac, iPad) plain MediaSource is used, unless
+// localStorage 'wp.mms' = '1' (for testing the iPhone path on a Mac).
+const forceManaged = (() => {
+  try {
+    return localStorage.getItem('wp.mms') === '1';
+  } catch {
+    return false;
+  }
+})();
+const MS = (forceManaged && window.ManagedMediaSource) || window.MediaSource || window.ManagedMediaSource;
+export const MANAGED = !!MS && MS === window.ManagedMediaSource;
+// Safari (and every browser on iPhone/iPad) keeps downloading a response
+// however slowly we read it, then hands it all over at once: a whole movie
+// in memory. There we close the connection when far enough ahead, and open
+// a new one from where the buffer ends when playback catches up.
+const ua = navigator.userAgent;
+const NO_BACKPRESSURE = /AppleWebKit/.test(ua) && !/Chrome|Chromium|Edg|Android/.test(ua);
+const RESUME_AHEAD = Math.max(MIN_AHEAD + 4, AHEAD_SECONDS / 2); // ...when this little is left
+const SLICE = 2e6; // append at most this many bytes at a time
 
 export class MseStream {
-  constructor(video, { mime, duration, urlFor, seekPoint, onError }) {
+  /**
+   * absolute: the server's streams carry the movie's own times (abs=1), so
+   * they are placed as they are; otherwise each one starts at zero = `start`.
+   */
+  constructor(video, { mime, duration, urlFor, seekPoint, onError, absolute = false }) {
+    this.absolute = absolute;
     this.video = video;
     this.mime = mime;
     this.duration = duration;
@@ -30,20 +57,22 @@ export class MseStream {
 
   static supported(mime) {
     try {
-      return !!window.MediaSource && MediaSource.isTypeSupported(mime);
+      return !!MS && MS.isTypeSupported(mime);
     } catch {
       return false;
     }
   }
 
   async open() {
-    this.ms = new MediaSource();
+    this.ms = new MS();
+    // ManagedMediaSource only opens when AirPlay is off (it cannot be cast).
+    if (MANAGED) this.video.disableRemotePlayback = true;
     this.url = URL.createObjectURL(this.ms);
     this.video.src = this.url;
     await new Promise((resolve) => this.ms.addEventListener('sourceopen', resolve, { once: true }));
     if (this.duration) this.ms.duration = this.duration;
     this.sb = this.ms.addSourceBuffer(this.mime);
-    this.onWaiting = () => this.skipSmallGap();
+    this.onWaiting = () => this.skipSmallGap() || this.refillHole();
     this.video.addEventListener('waiting', this.onWaiting);
     this.sb.mode = 'segments';
   }
@@ -51,7 +80,9 @@ export class MseStream {
   /** Run SourceBuffer operations one at a time. */
   op(fn) {
     const run = this.ops.then(async () => {
-      if (!this.sb || this.ms.readyState !== 'open') return;
+      // 'ended' (the stream reached the end of the movie) is fine: appending
+      // or removing reopens it. Only a closed source is gone for good.
+      if (!this.sb || this.ms.readyState === 'closed') return;
       fn();
       if (this.sb.updating) await new Promise((r) => this.sb.addEventListener('updateend', r, { once: true }));
     });
@@ -97,10 +128,15 @@ export class MseStream {
     this.streamStart = start;
     this.streamStartedAt = Date.now();
     this.streamBytes = 0;
+    this.appendedTo = 0;
     await this.op(() => {
       // A new stream brings its own init segment: reset the parser first.
-      if (this.ms.readyState === 'open') this.sb.abort();
-      this.sb.timestampOffset = start;
+      // After the end of the movie was reached the source is 'ended' and
+      // abort() would throw: setting the offset reopens it.
+      const offset = this.absolute ? 0 : start;
+      if (this.ms.readyState === 'ended') this.sb.timestampOffset = offset;
+      this.sb.abort();
+      this.sb.timestampOffset = offset;
     });
     if (gen !== this.gen) return;
     let res;
@@ -117,9 +153,19 @@ export class MseStream {
         const { done, value } = await reader.read();
         if (gen !== this.gen) return reader.cancel().catch(() => {});
         if (done) break;
-        await this.append(value, gen);
+        for (let at = 0; at < value.byteLength && gen === this.gen; at += SLICE) await this.append(value.subarray(at, at + SLICE), gen);
         this.streamBytes += value.byteLength;
         // Do not run far ahead: memory stays small and the server idles.
+        if (gen === this.gen && NO_BACKPRESSURE && this.tooFarAhead()) {
+          reader.cancel().catch(() => {});
+          this.controller.abort();
+          while (gen === this.gen && (this.tooFarAhead() || this.bufferedEnd() - this.video.currentTime > RESUME_AHEAD)) await sleep(500);
+          if (gen !== this.gen) return;
+          const from = this.bufferedEnd();
+          if (this.duration && from >= this.duration - 1.5) break;
+          this.startStream(await this.seekPoint(from).catch(() => from));
+          return;
+        }
         while (gen === this.gen && this.tooFarAhead()) await sleep(500);
       }
       if (gen === this.gen && this.duration && this.bufferedEnd() >= this.duration - 1.5) {
@@ -141,6 +187,7 @@ export class MseStream {
     const ahead = this.bufferedEnd() - this.video.currentTime;
     if (ahead <= MIN_AHEAD) return false;
     if (ahead > AHEAD_SECONDS) return true;
+    if (MANAGED && this.ms.streaming === false) return true; // the browser has enough
     const seconds = this.bufferedEnd() - this.streamStart;
     const bytesPerSecond = seconds > 1 ? this.streamBytes / seconds : 0;
     return ahead * bytesPerSecond > AHEAD_BYTES;
@@ -177,9 +224,33 @@ export class MseStream {
     for (let i = 0; i < b.length; i++) {
       if (b.start(i) > t && b.start(i) - t < 0.5) {
         this.video.currentTime = b.start(i) + 0.001;
-        return;
+        return true;
       }
     }
+    return false;
+  }
+
+  /**
+   * Waiting where nothing is buffered, long after the stream was started there:
+   * the data was freed (iPhones do this under memory pressure) or never came.
+   * Start the stream again from here.
+   */
+  refillHole() {
+    const t = this.video.currentTime;
+    // Not a hole: we are inside buffered data, the stream has just been
+    // (re)started, or it simply has not reached t yet.
+    if (this.bufferedRange(t) || Date.now() - this.streamStartedAt < 8000 || !(this.appendedTo > t + 1)) return;
+    this.streamStartedAt = Date.now();
+    this.seekPoint(t)
+      .catch(() => t)
+      .then((start) => this.startStream(start));
+  }
+
+  rangeEnds() {
+    const b = this.video.buffered;
+    const out = [];
+    for (let i = 0; i < b.length; i++) out.push(b.end(i));
+    return out;
   }
 
   async append(chunk, gen) {
@@ -188,7 +259,11 @@ export class MseStream {
     // for playback to move on, then try the same piece again.
     while (gen === this.gen) {
       try {
+        const ends = this.rangeEnds();
         await this.op(() => this.sb.appendBuffer(chunk));
+        // Where this stream's data now reaches: the end that just grew.
+        const grown = this.rangeEnds().find((e) => !ends.some((x) => Math.abs(x - e) < 0.01));
+        if (grown !== undefined) this.appendedTo = grown;
         this.skipSmallGap();
         const b = this.video.buffered;
         if (b.length && this.video.currentTime - b.start(0) > KEEP_BEHIND * 2) await this.evictPlayed(KEEP_BEHIND);
