@@ -1,9 +1,11 @@
 import { api, clock, getSocket, request, session } from '../api.js';
-import { h, icon, clear, avatar, toast, prompt, popupMenu, formatTime, clockTime, relDay, copyText, brand } from '../ui.js';
-import { SITES, classify, canonicalUrl, sourceKey } from '../sources.js';
+import { h, icon, clear, avatar, toast, prompt, modal, popupMenu, formatTime, clockTime, relDay, copyText, brand } from '../ui.js';
+import { SITES, classify, canonicalUrl, sourceKey, netflixId } from '../sources.js';
 import { SyncEngine } from '../sync.js';
 import { LocalPlayer } from '../players/local.js';
 import { YouTubeEmbedPlayer, youtubeId } from '../players/youtube-embed.js';
+import { NetflixPlayer } from '../players/netflix.js';
+import { netflixHelper } from '../netflix-ext.js';
 import { Voice } from '../voice.js';
 import { openLibrary } from '../library.js';
 import { playlistFor } from '../episodes.js';
@@ -34,6 +36,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   let sidebarHidden = localStorage.getItem(SIDEBAR_KEY) === 'hidden';
   let localPlayer = null;
   let embedPlayer = null; // YouTube embed
+  let netflixPlayer = null; // Netflix, in the viewer's own Netflix tab
   let typingTimer = null;
   let gated = false; // waiting outside a private room
   let lastTypingSent = 0;
@@ -114,10 +117,14 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   const sync = new SyncEngine({
     me,
     // The library player shows its own big “Tap to play”: no need for two.
-    onBlocked: (on) => unblock.classList.toggle('hidden', !on || !!document.querySelector('.needs-tap')),
+    onBlocked: (on) => {
+      if (netflixPlayer) return netflixPlayer.setBlocked(on);
+      unblock.classList.toggle('hidden', !on || !!document.querySelector('.needs-tap'));
+    },
     onRemoteChange: ({ type, by, position }) => {
       const text = type === 'pause' ? `${by.displayName} paused` : type === 'play' ? `${by.displayName} pressed play` : `${by.displayName} jumped to ${formatTime(position)}`;
       flash(type === 'pause' ? 'pause' : type === 'play' ? 'play' : 'sync', text);
+      if (netflixPlayer) netflixHelper.send({ cmd: 'notice', text });
     },
   });
 
@@ -205,9 +212,15 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   }
 
   // ---------------------------------------------------------------- players
+  function dropNetflix() {
+    netflixPlayer?.destroy();
+    netflixPlayer = null;
+  }
+
   function ensureLocal() {
     embedPlayer?.destroy();
     embedPlayer = null;
+    dropNetflix();
     if (!localPlayer) {
       localPlayer = new LocalPlayer(stage, {
         onUserAction: (a) => sync.userAction(a),
@@ -225,11 +238,31 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   function ensureEmbed() {
     localPlayer?.destroy();
     localPlayer = null;
+    dropNetflix();
     if (!embedPlayer) {
       embedPlayer = new YouTubeEmbedPlayer(stage, { onUserAction: (a) => sync.userAction(a) });
       stage.append(overlay, unblock, theaterExit);
     }
     return embedPlayer;
+  }
+
+  function ensureNetflix() {
+    localPlayer?.destroy();
+    embedPlayer?.destroy();
+    localPlayer = embedPlayer = null;
+    if (!netflixPlayer) {
+      netflixPlayer = new NetflixPlayer(stage, {
+        onUserAction: (a) => sync.userAction(a),
+        // Picked another title in the Netflix tab, or Netflix went on to the
+        // next episode: the whole room follows.
+        onNavigate: ({ url, title }) => load({ kind: 'netflix', url, title, autoplay: true }),
+        onTick: () => sync.tick(),
+        onInstall: () => netflixInstallHelp(),
+      });
+      unblock.classList.add('hidden');
+      stage.append(overlay, unblock, theaterExit);
+    }
+    return netflixPlayer;
   }
 
   /** A YouTube page with no video picked yet, or something that cannot play here. */
@@ -261,6 +294,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
       localPlayer?.destroy();
       embedPlayer?.destroy();
       localPlayer = embedPlayer = null;
+      dropNetflix();
       sync.setPlayer(null);
       titleSub.textContent = '';
       return;
@@ -274,6 +308,10 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
       playlistFor(source.mediaId)
         .then((pl) => localPlayer === p && p.source?.mediaId === source.mediaId && p.setPlaylist(pl))
         .catch(() => {});
+    } else if (source.kind === 'netflix') {
+      const p = ensureNetflix();
+      p.load(source);
+      sync.setPlayer(p);
     } else {
       if ((source.kind === 'youtube' || source.kind === 'ytmusic') && youtubeId(source.url)) {
         const p = ensureEmbed();
@@ -283,6 +321,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
         localPlayer?.destroy();
         embedPlayer?.destroy();
         localPlayer = embedPlayer = null;
+        dropNetflix();
         sync.setPlayer(null);
         showWebNotice(source);
       }
@@ -297,7 +336,8 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
       card('library', icon('library'), 'Our Library', 'Movies and shows on the server', () => openLibrary({ onPlay: playMedia })),
       card('youtube', icon('play'), 'YouTube', 'Videos & live', () => openSite('youtube')),
       card('ytmusic', icon('music'), 'YouTube Music', 'Listen together', () => openSite('ytmusic')),
-      card('link', icon('link'), 'Paste a link', 'A YouTube video', () => openLink())
+      card('netflix', 'N', 'Netflix', 'With your own account', () => openNetflix()),
+      card('link', icon('link'), 'Paste a link', 'YouTube or Netflix', () => openLink())
     );
   }
 
@@ -310,6 +350,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
       { label: 'Our Library', icon: 'library', onClick: () => openLibrary({ onPlay: playMedia }) },
       { label: 'YouTube', icon: 'play', onClick: () => openSite('youtube') },
       { label: 'YouTube Music', icon: 'music', onClick: () => openSite('ytmusic') },
+      { label: 'Netflix', icon: 'film', onClick: () => openNetflix() },
       { label: 'Paste a link…', icon: 'link', onClick: () => openLink() },
     ]);
   }
@@ -330,10 +371,44 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     return openLink(kind);
   }
 
+  /** Netflix: open it in my own Netflix tab, linked to this room. */
+  function openNetflix(url = SITES.netflix.home) {
+    if (!netflixHelper.supported) {
+      return modal({
+        title: 'Netflix plays on a computer',
+        description: 'Netflix can’t play inside another website. Open this room on a computer in Chrome, Edge or Brave and add the WatchParty Netflix helper. Phones and tablets can’t play Netflix rooms.',
+        actions: [{ label: 'OK', kind: 'primary', value: true }],
+      });
+    }
+    if (!netflixHelper.installed) return netflixInstallHelp();
+    if (!netflixId(url)) netflixHelper.pickingUntil = Date.now() + 15 * 60e3;
+    load({ kind: 'netflix', url, title: 'Netflix', autoplay: !!netflixId(url) });
+    netflixHelper.open(url);
+  }
+
+  function netflixInstallHelp() {
+    const step = (n, ...body) => h('li', h('b', `${n}.`), ' ', ...body);
+    modal({
+      title: 'Add the Netflix helper',
+      description: 'Netflix plays in your own Netflix tab, signed in to your own Netflix account, and this helper keeps it in step with the room. Everyone watching needs their own Netflix account and the helper. It works in Chrome, Edge and Brave on a computer.',
+      body: h(
+        'ol.nf-steps',
+        step(1, h('a', { href: '/netflix-helper.zip', download: 'watchparty-netflix.zip' }, 'Download the helper'), ' and unzip it (double-click the file).'),
+        step(2, 'Open ', h('code', 'chrome://extensions'), ' in a new tab (', h('code', 'edge://extensions'), ' in Edge) and turn on ', h('b', 'Developer mode'), ' (top right).'),
+        step(3, 'Click ', h('b', 'Load unpacked'), ' and choose the ', h('code', 'watchparty-netflix'), ' folder.'),
+        step(4, 'Come back here and reload this page. Sign in to Netflix in Chrome if you haven’t already.')
+      ),
+      actions: [
+        { label: 'Close', value: false },
+        { label: 'Reload page', kind: 'primary', onClick: () => location.reload() },
+      ],
+    });
+  }
+
   async function openLink(hint) {
     const url = await prompt({
       title: hint === 'ytmusic' ? 'Listen together' : 'Watch a link together',
-      description: 'Paste a YouTube or YouTube Music link.',
+      description: 'Paste a YouTube, YouTube Music or Netflix link.',
       label: 'Link',
       placeholder: hint === 'ytmusic' ? 'https://music.youtube.com/watch?v=…' : 'https://www.youtube.com/watch?v=…',
       confirm: 'Open for everyone',
@@ -342,6 +417,10 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     const full = /^https?:\/\//i.test(url) ? url : `https://${url}`;
     const kind = classify(full);
     if (!kind) return toast('That is not a valid link', 'error');
+    if (kind === 'netflix') {
+      if (!netflixId(full)) return toast('Paste a link to a Netflix title (netflix.com/watch/…)', 'error', 5000);
+      return openNetflix(canonicalUrl(full));
+    }
     if (!youtubeId(full)) return toast('Paste a link to a YouTube video (one with “watch?v=” or youtu.be)', 'error', 5000);
     load({ kind, url: canonicalUrl(full), title: SITES[kind]?.label || 'Video' });
   }
@@ -388,6 +467,10 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     if (!chatVisible && m.kind !== 'system' && m.user?.id !== me.id) {
       unread++;
       renderTabs();
+    }
+    // Watching in the Netflix tab: show friends' messages there too.
+    if (netflixPlayer && document.hidden && m.kind === 'text' && m.user?.id !== me.id) {
+      netflixHelper.send({ cmd: 'notice', text: `${m.user?.displayName}: ${m.body.slice(0, 160)}` });
     }
     if ((sidebarHidden || theater) && m.kind === 'text' && m.user?.id !== me.id) {
       const t = h('div.chat-toast', h('b', { style: { color: m.user?.color } }, m.user?.displayName), m.body.slice(0, 200));
@@ -710,7 +793,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     setConn();
     const prevKey = sourceKey(sync.state?.source);
     sync.setState(res.state, { fromServer: false });
-    if (sourceKey(res.state.source) !== prevKey || !(localPlayer || embedPlayer)) applySource(res.state.source);
+    if (sourceKey(res.state.source) !== prevKey || !(localPlayer || embedPlayer || netflixPlayer)) applySource(res.state.source);
   }
 
   // ---------------------------------------------------------------- socket events
@@ -848,6 +931,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     sync.destroy();
     localPlayer?.destroy();
     embedPlayer?.destroy();
+    dropNetflix();
     if (theater) setTheater(false);
     document.title = 'WatchParty';
   }

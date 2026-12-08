@@ -100,6 +100,8 @@ export const config = {
 
   // The website (web/ at the top of the repository).
   webDir: path.resolve(env.WEB_DIR || path.join(here, '..', '..', 'web')),
+  // The Netflix helper extension's files (server/extension/).
+  extensionDir: path.resolve(env.EXTENSION_DIR || path.join(here, '..', 'extension')),
 
   get lanUrls() {
     return lanUrls(this.port);

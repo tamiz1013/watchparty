@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "WatchParty Netflix helper",
+  "version": "1.0.0",
+  "description": "Watch Netflix together in a WatchParty room: keeps your Netflix tab in step with the room.",
+  "icons": { "128": "icon.png" },
+  "permissions": ["storage"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["SITE_MATCHES"], "js": ["site.js"], "run_at": "document_start" },
+    { "matches": ["https://www.netflix.com/*"], "js": ["netflix-relay.js"], "run_at": "document_start" },
+    { "matches": ["https://www.netflix.com/*"], "js": ["netflix-page.js"], "run_at": "document_start", "world": "MAIN" }
+  ]
+}

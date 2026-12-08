@@ -634,7 +634,7 @@ svg {
 }
 .source-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(120px, 160px));
+  grid-template-columns: repeat(5, minmax(110px, 150px));
   gap: 14px;
 }
 .source-card {
@@ -690,6 +690,11 @@ svg {
 .logo.link {
   background: var(--bg-hover);
   color: var(--text);
+}
+.logo.netflix {
+  background: #000;
+  color: #e50914;
+  font-family: 'Arial Black', Arial, sans-serif;
 }
 
 /* local player controls */
@@ -1600,7 +1605,7 @@ video::cue {
 
 @media (max-width: 1200px) {
   .source-grid {
-    grid-template-columns: repeat(4, minmax(110px, 140px));
+    grid-template-columns: repeat(5, minmax(96px, 132px));
   }
   :root {
     --sidebar: 300px;
@@ -2267,8 +2272,8 @@ a.brand {
     display: none;
   }
   .source-grid {
-    grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
     width: 100%;
   }
   .source-card {
@@ -3588,4 +3593,68 @@ label.check span small {
 .level-slider {
   flex: 1;
   accent-color: var(--accent);
+}
+
+/* ---------------------------------------------------------- Netflix */
+.stage-empty.netflix-panel {
+  z-index: 2;
+  background:
+    radial-gradient(700px 400px at 50% 0%, rgba(229, 9, 20, 0.16), transparent 70%),
+    var(--bg);
+}
+.nf-box {
+  max-width: 540px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.nf-box h2 {
+  margin: 0;
+}
+.nf-box p {
+  margin: 0;
+}
+.nf-logo {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: #000;
+  color: #e50914;
+  display: grid;
+  place-items: center;
+  font: 900 30px 'Arial Black', Arial, sans-serif;
+  box-shadow: 0 8px 30px rgba(229, 9, 20, 0.25);
+}
+.nf-status {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.nf-warn {
+  color: #ffb020;
+}
+.nf-steps {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  line-height: 1.45;
+}
+.nf-steps code {
+  background: var(--bg-hover);
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 0.92em;
+}
+.nf-steps a {
+  color: var(--accent, #8b6dff);
+  font-weight: 600;
+}
+@media (max-width: 760px) {
+  .stage-empty.netflix-panel p {
+    display: block;
+  }
 }

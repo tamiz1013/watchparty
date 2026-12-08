@@ -1,10 +1,10 @@
 # 🎬 WatchParty
 
-Watch **your own video files, YouTube and YouTube Music** together with friends, in sync, with **voice chat, text chat and emoji reactions**. It's a website: open your server's address on a phone or computer and you're in. There's nothing to install.
+Watch **your own video files, YouTube, YouTube Music and Netflix** together with friends, in sync, with **voice chat, text chat and emoji reactions**. It's a website: open your server's address on a phone or computer and you're in. There's nothing to install (Netflix needs a small Chrome helper, see below).
 
 ```
 ┌──────────── Any browser: phone, tablet, computer ─────────────┐
-│  Our Library (your own files)  │  YouTube · YouTube Music     │
+│  Our Library (your own files)  │  YouTube · YT Music · Netflix│
 │        ▲ play / pause / seek kept in sync for everyone ▲      │
 │  Chat · Reactions · Voice (WebRTC) · Who's in sync / loading  │
 └───────────────┬───────────────────────────────────────────────┘
@@ -28,6 +28,11 @@ Watch **your own video files, YouTube and YouTube Music** together with friends,
 - **Watch on your own:** pick anything from the library to play without a room. It picks up where you stopped, and the home page shows **Continue watching** and **Recently added**. **Watch together** turns it into a room at the same spot.
 - **Add to Home Screen** on a phone for an app-like icon.
 - **YouTube / YouTube Music:** paste a link and it plays for everyone through YouTube's own player.
+- **Netflix** (Chrome, Edge or Brave on a computer): Netflix can't play inside another website, so it plays in each viewer's **own Netflix tab**, signed in to their own Netflix account, and the **WatchParty Netflix helper** (a small Chrome extension, downloaded from your own site) keeps that tab in step with the room.
+  - Pick **Netflix** in a room: Netflix opens on Browse in a new tab. Pick a title there and it starts for everyone; friends get a **Watch on Netflix** button. When Netflix moves on to the next episode, the room follows.
+  - Play, pause and seek in the Netflix tab and everyone follows. Room notes ("Sam paused") and friends' chat messages pop up over the Netflix video. Keep the room tab open for chat and voice.
+  - Install once: **Netflix → How to add it** in a room, or `https://<your site>/netflix-helper.zip` → unzip → `chrome://extensions` → **Developer mode** → **Load unpacked** → the `watchparty-netflix` folder → reload the room. The download is made for the address you got it from.
+  - Everyone needs their own Netflix account. Phones and tablets can't play Netflix rooms (they can still chat and talk).
 - **Accounts:** anyone can **Create account** for free. A full account can start rooms and invite people.
 - **Admin and moderators:** the admin makes anyone a **moderator** (People → ⋯ → Make moderator) and can take it back. Only moderators and the admin can upload, rename, move or delete videos and folders; everyone else just watches.
 - **Guests:** anyone can choose **Join as guest** and type just a name, no account or link needed. Guests can watch the library on their own and join every public room. A guest link (**Invite → Copy guest link**) takes them straight to a room.
@@ -56,7 +61,7 @@ It prints the address and a one-time **setup code**. Open the address, choose **
 
 The server keeps one clock per room (`position`, `paused`, `updatedAt`). Each browser measures its offset to that clock, like NTP, and steers its player toward the room position every second:
 - **Library videos** are corrected invisibly, by playing up to 8% faster or slower.
-- **YouTube** is corrected with a seek when it drifts more than about 1.7 s.
+- **YouTube** and **Netflix** are corrected with a seek when they drift more than about 1.7 s.
 
 Late joiners and slow connections catch up on their own.
 
@@ -68,11 +73,14 @@ Late joiners and slow connections catch up on their own.
 | Someone is constantly "behind" | Their connection is slow: pick 720p or 480p in the quality menu. |
 | A video won't start | Check `docker compose logs -f app`. 4K files being converted live need a moment. |
 | YouTube ads desync someone | Normal: ads are per person. Sync resumes when the ad ends. |
+| Netflix: "Add the Netflix helper first" | Install the helper (see above) and reload the room page. It only works in Chrome, Edge or Brave on a computer. |
+| Netflix tab doesn't follow the room | Open Netflix from the room's **Watch on Netflix** button, so the helper links that tab to the room. Only one room tab and one Netflix tab are linked at a time. |
 
 ## Project layout
 
 ```
 server/   Node.js: Express + Socket.IO + SQLite + ffmpeg   (npm test = end-to-end tests)
+  extension/  the Netflix helper (Chrome extension), served as /netflix-helper.zip
 web/      the website (vanilla JS, no build step), served by the server
 deploy/   docker-compose files, install.sh (VPS), deploy-home.sh (home server)
 ```

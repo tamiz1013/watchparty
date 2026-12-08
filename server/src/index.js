@@ -13,6 +13,7 @@ import { mediaRouter, uploadRouter, folderRouter, cleanStaleUploads } from './ro
 import { attachRealtime, roomsRouter, usersRouter } from './realtime.js';
 import { resumePending, watchInbox } from './media/processor.js';
 import { importInboxToShared, sharedEnabled, startSharedSync } from './media/shared.js';
+import { helperAvailable, helperZip } from './extension.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -85,6 +86,13 @@ function webBuildId(dir) {
   };
   walk(dir);
   return hash.digest('hex').slice(0, 10);
+}
+// The Netflix helper extension, made for this site's address.
+if (helperAvailable()) {
+  app.get('/netflix-helper.zip', (req, res) => {
+    res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="watchparty-netflix.zip"', 'Cache-Control': 'no-store' });
+    res.send(helperZip(req));
+  });
 }
 const webIndex = path.join(config.webDir, 'index.html');
 const hasWeb = fs.existsSync(webIndex);

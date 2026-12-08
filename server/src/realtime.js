@@ -16,7 +16,7 @@ import { mediaEvents } from './media/processor.js';
  * converges automatically instead of drifting.
  */
 
-const SOURCE_KINDS = new Set(['library', 'youtube', 'ytmusic']);
+const SOURCE_KINDS = new Set(['library', 'youtube', 'ytmusic', 'netflix']);
 const MAX_MESSAGE = 2000;
 
 const rooms = new Map(); // roomId -> live room
@@ -231,6 +231,14 @@ function sanitizeSource(src) {
     }
     if (!['https:', 'http:'].includes(url.protocol)) return null;
     out.url = url.toString();
+    if (src.kind === 'netflix') {
+      // Netflix plays in each viewer's own Netflix tab: only its watch page
+      // (or "browsing Netflix") makes sense as a room source.
+      if (!/(^|\.)netflix\.com$/.test(url.hostname)) return null;
+      const id = url.pathname.match(/^\/watch\/(\d+)/)?.[1];
+      out.url = id ? `https://www.netflix.com/watch/${id}` : 'https://www.netflix.com/browse';
+      if (!out.title) out.title = 'Netflix';
+    }
     if (!out.title) out.title = url.hostname;
   }
   return out;

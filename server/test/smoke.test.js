@@ -113,6 +113,19 @@ test('rooms, chat, sync and voice signalling between two clients', async () => {
 
   // rejects bad sources
   assert.ok((await emit(sa, 'player:load', { source: { kind: 'web', url: 'javascript:alert(1)' } })).error);
+  assert.ok((await emit(sa, 'player:load', { source: { kind: 'netflix', url: 'https://evil.example/watch/1' } })).error);
+
+  // Netflix: only its watch pages (or "browsing"), in one canonical form
+  const nf = once(sb, 'player:state');
+  assert.ok((await emit(sa, 'player:load', { source: { kind: 'netflix', url: 'https://netflix.com/watch/81234567?trackId=9&tctx=x', title: 'Show' } })).ok);
+  assert.equal((await nf).source.url, 'https://www.netflix.com/watch/81234567');
+  const nfBrowse = once(sb, 'player:state');
+  assert.ok((await emit(sa, 'player:load', { source: { kind: 'netflix', url: 'https://www.netflix.com/search?q=x' } })).ok);
+  assert.equal((await nfBrowse).source.url, 'https://www.netflix.com/browse');
+  // back to the paused video the next tests expect
+  const back = once(sb, 'player:state');
+  await emit(sa, 'player:load', { source: { kind: 'youtube', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Test', position: 42 } });
+  assert.equal((await back).position, 42);
 
   // voice signalling
   const va = await emit(sa, 'voice:join');
@@ -433,4 +446,18 @@ test('browser version and network info are served', async () => {
   assert.equal((await fetch(`${BASE}/styles.css`)).status, 200);
   assert.equal((await fetch(`${BASE}/node_modules/socket.io-client/dist/socket.io.esm.min.js`)).status, 200);
   assert.equal((await fetch(`${BASE}/api/nope`)).status, 404);
+});
+
+test('the Netflix helper downloads as a zip made for this site', async () => {
+  const res = await fetch(`${BASE}/netflix-helper.zip`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'application/zip');
+  const file = path.join(DATA, 'helper.zip');
+  fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+  execFileSync('unzip', ['-tq', file]); // throws on a broken archive
+  const manifest = JSON.parse(execFileSync('unzip', ['-p', file, 'watchparty-netflix/manifest.json'], { encoding: 'utf8' }));
+  const site = manifest.content_scripts.find((c) => c.js.includes('site.js'));
+  assert.deepEqual(site.matches, ['*://127.0.0.1/*']);
+  const list = execFileSync('unzip', ['-Z1', file], { encoding: 'utf8' });
+  for (const name of ['background.js', 'netflix-page.js', 'netflix-relay.js', 'site.js', 'icon.png']) assert.match(list, new RegExp(`watchparty-netflix/${name}`));
 });

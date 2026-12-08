@@ -131,6 +131,7 @@ grep INVITE_CODE .env                                    # setup code (first acc
 3. Pick something:
    - **Our Library**: **Watch together** on any movie or episode.
    - **YouTube / YouTube Music**: paste a link. It arrives paused, so say "ready?" and press play.
+   - **Netflix** (computer, Chrome / Edge / Brave): everyone installs the Netflix helper once (**Netflix → How to add it**) and signs in to their own Netflix in that browser. Pick **Netflix**, choose a title in the Netflix tab that opens, and friends press **Watch on Netflix**. Keep the room tab open for chat and voice; friends' messages also pop up over the Netflix video.
 4. Anyone can play, pause or seek, and it happens for everyone, with a note showing who did it.
 5. Theater mode (⛶) goes fullscreen; chat and reactions float over the movie. Press **Enter** to chat.
 6. Someone stuttering? They pick 720p or 480p in the quality menu. The **People** tab shows who is behind or loading.

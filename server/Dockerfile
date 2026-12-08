@@ -21,6 +21,7 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY server/package.json ./
 COPY server/src ./src
+COPY server/extension ./extension
 COPY web ./web
 RUN mkdir -p /srv/watchparty/data /srv/watchparty/media /srv/watchparty/inbox && chown -R node:node /srv/watchparty
 USER node

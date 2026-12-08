@@ -14,6 +14,12 @@ export const SITES = {
     color: '#ff0033',
     blurb: 'Listen together',
   },
+  netflix: {
+    label: 'Netflix',
+    home: 'https://www.netflix.com/browse',
+    color: '#e50914',
+    blurb: 'With your own Netflix account',
+  },
   web: {
     label: 'Web link',
     home: null,
@@ -32,6 +38,7 @@ export function classify(url) {
   }
   const host = u.hostname.replace(/^www\.|^m\./, '');
   if (host === 'music.youtube.com') return 'ytmusic';
+  if (host === 'netflix.com' || host.endsWith('.netflix.com')) return 'netflix';
   if (host === 'youtube.com' || host === 'youtu.be' || host.endsWith('.youtube.com')) return 'youtube';
   return 'web';
 }
@@ -57,6 +64,10 @@ export function contentKey(url) {
     }
     return id ? `${kind}:${id}` : null;
   }
+  if (kind === 'netflix') {
+    const id = netflixId(url);
+    return id ? `netflix:${id}` : null;
+  }
   return `web:${u.origin}${u.pathname}${u.search}`;
 }
 
@@ -67,6 +78,7 @@ export function canonicalUrl(url) {
   if (!key) return url;
   const id = key.split(':').slice(1).join(':');
   if (kind === 'youtube') return `https://www.youtube.com/watch?v=${id}`;
+  if (kind === 'netflix') return `https://www.netflix.com/watch/${id}`;
   if (kind === 'ytmusic') {
     const list = new URL(url).searchParams.get('list');
     return `https://music.youtube.com/watch?v=${id}${list ? `&list=${encodeURIComponent(list)}` : ''}`;
@@ -78,4 +90,15 @@ export function sourceKey(source) {
   if (!source) return null;
   if (source.kind === 'library') return `library:${source.mediaId}`;
   return contentKey(source.url) || `browse:${source.kind}`;
+}
+
+/** The title id in a Netflix watch link (netflix.com/watch/81234567). */
+export function netflixId(url) {
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)netflix\.com$/.test(u.hostname)) return null;
+    return u.pathname.match(/^\/watch\/(\d+)/)?.[1] || null;
+  } catch {
+    return null;
+  }
 }
