@@ -6,6 +6,8 @@ import { applyOutput, audioEvents } from '../devices.js';
 
 const VOLUME_KEY = 'watchparty.volume';
 const QUALITY_KEY = 'watchparty.quality';
+const AUDIO_LANG_KEY = 'watchparty.audioLang'; // the language you last picked
+const SUB_LANG_KEY = 'watchparty.subLang';
 const UP_NEXT_SECONDS = 10;
 const QUALITIES = [
   { value: 'auto', label: 'Original' },
@@ -67,6 +69,33 @@ export function choosePlayback(play, quality = 'auto') {
   const containerOk = play.container === 'mp4' || (play.container === 'webm' && ['vp9', 'av1'].includes(v));
   if (containerOk && audioOk && !(v === 'hevc' && play.tag === 'hev1')) return { mode: 'direct' };
   return { mode: 'copy' };
+}
+
+// ------------------------------------------------------------------ track names
+let languageNames = null;
+function languageName(code) {
+  if (!code) return null;
+  try {
+    languageNames ||= new Intl.DisplayNames(['en'], { type: 'language' });
+    const name = languageNames.of(code);
+    return name && name.toLowerCase() !== code ? name : code.toUpperCase();
+  } catch {
+    return code.toUpperCase();
+  }
+}
+// Track titles are often a release group's name; keep only the useful ones.
+const USEFUL_TITLE = /commentary|sdh|forced|signs|songs|director|hearing|\bcc\b|dub|original|descriptive/i;
+const channelName = (ch) => (ch >= 8 ? '7.1' : ch >= 6 ? '5.1' : ch === 1 ? 'mono' : ch === 2 ? 'stereo' : '');
+export function audioLabel(t, i) {
+  const parts = [languageName(t.lang) || `Track ${i + 1}`, channelName(t.ch)].filter(Boolean);
+  if (USEFUL_TITLE.test(t.title)) parts.push(t.title);
+  return parts.join(' · ');
+}
+export function subLabel(t, i) {
+  const parts = [languageName(t.lang) || `Subtitles ${i + 1}`];
+  if (t.forced) parts.push('forced');
+  if (USEFUL_TITLE.test(t.title) && !/forced/i.test(t.title)) parts.push(t.title);
+  return parts.join(' · ');
 }
 
 /** Minimal WebVTT parser: [{ start, end, text }] */
@@ -223,7 +252,8 @@ export class LocalPlayer {
         this.video.muted = false;
       },
     });
-    e.subsBtn = h('button.btn.icon.hidden', { title: 'Subtitles (c)', onclick: () => this.toggleSubtitles() }, icon('subtitles'));
+    e.subsBtn = h('button.btn.icon.hidden', { title: 'Subtitles (c)', onclick: (ev) => this.onSubsButton(ev.currentTarget) }, icon('subtitles'));
+    e.audioBtn = h('button.btn.sm.ghost.quality.audio-btn.hidden', { title: 'Audio language', onclick: (ev) => this.openAudioMenu(ev.currentTarget) }, 'Audio');
     e.fsBtn = h('button.btn.icon', { title: 'Fullscreen (f)', onclick: () => this.cb.onFullscreen?.() }, icon('fullscreen'));
     e.offsetBtn = h('button.btn.icon.offset-btn', { title: 'My offset: play my video earlier or later than the room', onclick: (ev) => this.cb.onOffset?.(ev.currentTarget) }, icon('offset'));
     e.syncBtn = h('button.btn.icon', { title: 'Sync now: fix sound and picture, and catch up with friends (s)', onclick: () => this.cb.onSync?.() }, icon('sync'));
@@ -259,7 +289,7 @@ export class LocalPlayer {
     return h(
       'div.player-ui',
       e.seek,
-      h('div.controls', e.prevBtn, e.playBtn, e.nextBtn, e.back, e.fwd, e.time, e.epBtn, e.title, e.qualityBtn, e.subsBtn, e.offsetBtn, e.syncBtn, e.muteBtn, e.volume, e.fsBtn)
+      h('div.controls', e.prevBtn, e.playBtn, e.nextBtn, e.back, e.fwd, e.time, e.epBtn, e.title, e.qualityBtn, e.audioBtn, e.subsBtn, e.offsetBtn, e.syncBtn, e.muteBtn, e.volume, e.fsBtn)
     );
   }
 
@@ -348,12 +378,131 @@ export class LocalPlayer {
     return true;
   }
 
+  /** Subtitle choices: the default file, embedded text tracks, picture tracks. */
+  subOptions() {
+    const s = this.source;
+    const out = [];
+    if (s?.hasSubtitles) out.push({ kind: 'default', label: 'Subtitles' });
+    (s?.play?.subs || []).forEach((t, i) => out.push({ kind: t.text ? 'text' : 'burn', idx: t.idx, lang: t.lang, label: subLabel(t, i) + (t.text ? '' : ' (drawn in by the server)') }));
+    return out;
+  }
+
+  onSubsButton(anchor) {
+    if (this.subOptions().length > 1 || this.source?.play?.subs) return this.openSubsMenu(anchor);
+    this.toggleSubtitles();
+  }
+
+  openSubsMenu(anchor) {
+    const cur = this.subChoice;
+    const same = (o) => cur && o.kind === cur.kind && o.idx === cur.idx;
+    popupMenu(anchor, [
+      { label: `Off${!cur || (cur.kind !== 'burn' && !this.subsOn) ? '  ✓' : ''}`, onClick: () => this.chooseSubs(null) },
+      ...this.subOptions().map((o) => ({ label: `${o.label}${same(o) && (o.kind === 'burn' || this.subsOn) ? '  ✓' : ''}`, onClick: () => this.chooseSubs(o) })),
+    ]);
+  }
+
+  /** c key / one subtitle file: on and off. */
   toggleSubtitles() {
+    if (this.subChoice?.kind === 'burn') return this.chooseSubs(null);
+    if (!this.subChoice) {
+      const first = this.subOptions().find((o) => o.kind !== 'burn');
+      if (first) return this.chooseSubs(first);
+      return;
+    }
     const track = this.subTrack;
     if (!track) return;
     this.subsOn = track.mode !== 'showing';
     track.mode = this.subsOn ? 'showing' : 'hidden';
     this.el.subsBtn.classList.toggle('active', this.subsOn);
+  }
+
+  async chooseSubs(opt, { quiet = false } = {}) {
+    const wasBurn = this.subChoice?.kind === 'burn';
+    this.subChoice = opt;
+    if (!quiet) localStorage.setItem(SUB_LANG_KEY, opt ? opt.lang || 'default' : 'off');
+    this.cues = [];
+    this.subsOn = !!opt && opt.kind !== 'burn';
+    this.renderCues();
+    this.el.subsBtn.classList.toggle('active', !!opt);
+    // Picture subtitles need a converted stream; leaving them, the original.
+    if (wasBurn || opt?.kind === 'burn') {
+      this.applyChoice();
+      if (opt?.kind === 'burn' && !quiet) toast('Subtitles drawn into the picture: the server converts the video for you, so it can take a few seconds', 'info', 5000);
+      return this.startAt(this.pos());
+    }
+    if (!opt) return;
+    const id = this.source.mediaId;
+    try {
+      const url = mediaUrl(id, 'subtitles') + (opt.kind === 'text' ? `${mediaUrl(id, 'subtitles').includes('?') ? '&' : '?'}s=${opt.idx}` : '');
+      if (opt.kind === 'text' && !quiet) toast('Loading subtitles…', 'info', 2500);
+      const res = await fetch(url);
+      if (!res.ok || this.source?.mediaId !== id || this.subChoice !== opt) return;
+      this.cues = parseVtt(await res.text());
+      this.renderCues();
+    } catch {
+      /* subtitles are optional */
+    }
+  }
+
+  /** Audio choices (only when the video has two or more). */
+  openAudioMenu(anchor) {
+    const tracks = this.source?.play?.audio || [];
+    const cur = this.audioIdx ?? tracks.find((t) => t.def)?.idx;
+    popupMenu(
+      anchor,
+      tracks.map((t, i) => ({ label: `${audioLabel(t, i)}${t.idx === cur ? '  ✓' : ''}`, onClick: () => this.chooseAudio(t) }))
+    );
+  }
+
+  chooseAudio(t, { quiet = false } = {}) {
+    const def = this.source?.play?.audio?.find((x) => x.def);
+    this.audioIdx = !t || t.idx === def?.idx ? null : t.idx;
+    if (!quiet && t) localStorage.setItem(AUDIO_LANG_KEY, t.lang || '');
+    this.updateAudioButton();
+    if (quiet) return;
+    this.applyChoice();
+    this.startAt(this.pos());
+  }
+
+  updateAudioButton() {
+    const tracks = this.source?.play?.audio;
+    this.el.audioBtn.classList.toggle('hidden', !tracks);
+    if (!tracks) return;
+    const cur = tracks.find((t) => t.idx === this.audioIdx) || tracks.find((t) => t.def) || tracks[0];
+    const name = languageName(cur.lang);
+    this.el.audioBtn.textContent = name ? name.slice(0, 3).toUpperCase() : 'Audio';
+    this.el.audioBtn.title = `Audio: ${audioLabel(cur, tracks.indexOf(cur))}`;
+  }
+
+  /**
+   * How to stream, given quality, audio and subtitles: another audio track
+   * needs the server's stream (the file as-is only plays its first track),
+   * and picture subtitles need it converted.
+   */
+  applyChoice() {
+    const choice = choosePlayback(this.source.play, this.quality);
+    this.mode = choice.mode;
+    this.height = choice.height;
+    if (this.audioIdx != null && this.mode === 'direct') this.mode = 'copy';
+    if (this.subChoice?.kind === 'burn' && this.mode !== 'transcode') {
+      this.mode = 'transcode';
+      this.height = Math.min(this.source.play?.height || 1080, IS_PHONE ? 720 : 1080);
+    }
+    this.fellBack = false;
+    this.updateQualityButton();
+  }
+
+  /** Pick tracks for a newly loaded video from what you chose before. */
+  pickTracks(source) {
+    this.audioIdx = null;
+    this.subChoice = null;
+    const lang = localStorage.getItem(AUDIO_LANG_KEY);
+    const audio = source.play?.audio;
+    if (audio && lang) {
+      const t = audio.find((x) => x.lang === lang);
+      if (t && !t.def) this.audioIdx = t.idx;
+    }
+    this.updateAudioButton();
   }
 
   /** One text track for the player's lifetime; cues are shifted by the stream offset. */
@@ -378,8 +527,19 @@ export class LocalPlayer {
   async loadSubtitles(source) {
     this.cues = [];
     this.renderCues();
-    if (!source.hasSubtitles) return this.el.subsBtn.classList.add('hidden');
-    this.el.subsBtn.classList.remove('hidden');
+    const options = this.subOptions();
+    this.el.subsBtn.classList.toggle('hidden', !options.length);
+    this.el.subsBtn.classList.remove('active');
+    if (!options.length) return;
+    const pref = localStorage.getItem(SUB_LANG_KEY);
+    if (pref === 'off' || this.subsOn === false) return;
+    // Text subtitles you picked before (by language), else the default file.
+    // Picture subtitles are never switched on by themselves (they cost the
+    // server a conversion).
+    const wanted = pref && pref !== 'default' ? options.find((o) => o.kind === 'text' && o.lang === pref) : null;
+    if (wanted) return this.chooseSubs(wanted, { quiet: true });
+    if (!source.hasSubtitles) return;
+    this.subChoice = options[0];
     try {
       const res = await fetch(mediaUrl(source.mediaId, 'subtitles'));
       if (!res.ok || this.source?.mediaId !== source.mediaId) return;
@@ -393,7 +553,9 @@ export class LocalPlayer {
   }
 
   liveUrl(start) {
-    const q = this.mode === 'transcode' ? `&h=${this.height || 1080}` : '';
+    let q = this.mode === 'transcode' ? `&h=${this.height || 1080}` : '';
+    if (this.audioIdx != null) q += `&a=${this.audioIdx}`;
+    if (this.subChoice?.kind === 'burn' && this.mode === 'transcode') q += `&sub=${this.subChoice.idx}`;
     // abs=1 asks for the movie's own times; the plain fallback below needs zero.
     return `${mediaUrl(this.source.mediaId, 'live')}&mode=${this.mode}&start=${start.toFixed(3)}${q}${this.mse ? '&abs=1' : ''}`;
   }
@@ -485,11 +647,7 @@ export class LocalPlayer {
   setQuality(value) {
     this.quality = String(value);
     localStorage.setItem(QUALITY_KEY, this.quality);
-    const choice = choosePlayback(this.source.play, this.quality);
-    this.mode = choice.mode;
-    this.height = choice.height;
-    this.fellBack = false;
-    this.updateQualityButton();
+    this.applyChoice();
     this.startAt(this.pos());
   }
 
@@ -645,12 +803,9 @@ export class LocalPlayer {
     this.source = source;
     const v = this.video;
     v.replaceChildren();
-    const choice = choosePlayback(source.play, this.quality);
-    this.mode = choice.mode;
-    this.height = choice.height;
-    this.fellBack = false;
     this.offset = 0;
-    this.updateQualityButton();
+    this.pickTracks(source);
+    this.applyChoice();
     this.loadSubtitles(source);
     this.el.title.textContent = source.title;
     if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: source.title, artist: 'WatchParty' });

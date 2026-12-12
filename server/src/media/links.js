@@ -353,7 +353,7 @@ async function doAdd(url, { user, socket, canRelay }) {
     throw fail('The server can’t open that link (it may only work on your own internet connection). Open the room in Chrome on a computer with the WatchParty helper, and your browser will pass the video on to everyone.');
   }
   const mode = opened ? 'server' : 'relay';
-  if (existing && existing.status === 'ready' && safeJson(existing.ext_info).link?.mode === mode) return existing.id;
+  if (existing && existing.status === 'ready' && safeJson(existing.ext_info).link?.mode === mode && safeJson(existing.ext_info).tracks) return existing.id;
 
   const id = existing?.id || newId();
   const name = decodeURIComponent(new URL(url).pathname.split('/').pop() || '') || new URL(url).hostname;

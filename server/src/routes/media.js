@@ -149,10 +149,10 @@ mediaRouter.get('/:id/thumb', (req, res) => {
 
 mediaRouter.get('/:id/subtitles', async (req, res) => {
   const row = getMedia.get(req.params.id);
-  if (!row?.subtitle_file) return res.status(404).end();
+  if (!row?.subtitle_file && !(req.query.s && isStreamed(row))) return res.status(404).end();
   if (row.ext_path) {
     try {
-      const vtt = await sharedSubtitles(row);
+      const vtt = await sharedSubtitles(row, req.query.s);
       return vtt ? res.type('text/vtt').send(vtt) : res.status(404).end();
     } catch {
       return res.status(404).end();

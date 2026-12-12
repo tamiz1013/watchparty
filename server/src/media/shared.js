@@ -278,6 +278,7 @@ export function startSharedSync() {
   console.log(`[shared] library folder: ${config.sharedDir}`);
   for (const row of db.prepare("SELECT id FROM media WHERE ext_path IS NOT NULL AND status IN ('queued', 'processing')").all()) enqueueProbe(row.id);
   scanShared().catch((err) => console.error('[shared] scan failed:', err.message));
+  setTimeout(fillTrackLists, 20000).unref();
   setInterval(() => scanShared().catch((err) => console.error('[shared] scan failed:', err.message)), config.sharedScanSeconds * 1000).unref();
 }
 
@@ -341,6 +342,22 @@ function pickAudio(streams) {
 }
 
 const TEXT_SUBS = new Set(['subrip', 'ass', 'ssa', 'mov_text', 'webvtt', 'text']);
+// Picture subtitles (Blu-ray PGS, DVD): no text to show, so they are drawn
+// into the picture when chosen (the server converts the video for that).
+const IMAGE_SUBS = new Set(['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub']);
+
+/** Every audio and subtitle track, for the player's Audio and Subtitles menus. */
+function trackList(streams) {
+  const lang = (st) => String(st.tags?.language || '').toLowerCase().replace(/^und$/, '');
+  const title = (st) => String(st.tags?.title || '').slice(0, 60);
+  const audio = streams
+    .filter((st) => st.codec_type === 'audio')
+    .map((st) => ({ idx: st.index, codec: st.codec_name, ch: st.channels || 0, lang: lang(st), title: title(st), def: !!st.disposition?.default }));
+  const subs = streams
+    .filter((st) => st.codec_type === 'subtitle' && (TEXT_SUBS.has(st.codec_name) || IMAGE_SUBS.has(st.codec_name)))
+    .map((st) => ({ idx: st.index, codec: st.codec_name, lang: lang(st), title: title(st), text: TEXT_SUBS.has(st.codec_name), forced: !!st.disposition?.forced }));
+  return { audio, subs };
+}
 
 /** Subtitles next to the video: Movie.srt, Movie.en.srt, Subs/Movie/*English*.srt, Subs/*.srt */
 function findSidecar(rel, onlyVideoInDir) {
@@ -407,6 +424,7 @@ export function describe(info) {
     v: { idx: video.index, codec: video.codec_name, tag: video.codec_tag_string, profile: video.profile, pixFmt: video.pix_fmt, bits, hdr, w: video.width, h: video.height },
     a: audio ? { idx: audio.index, codec: audio.codec_name, ch: audio.channels } : null,
     sub: textSub ? { stream: textSub.index } : null,
+    tracks: trackList(info.streams),
   };
   return { video, duration, hdr, ext, textSub };
 }
@@ -461,7 +479,15 @@ export function playbackInfo(row) {
   if (!e.v) return null;
   const name = row.ext_path || (row.ext_url ? new URL(row.ext_url).pathname : '');
   const container = /mp4|mov|m4a|3gp/.test(e.container) ? 'mp4' : /matroska|webm/.test(e.container) ? (/webm/.test(path.extname(name)) ? 'webm' : 'mkv') : e.container.split(',')[0];
-  return { container, vcodec: e.v.codec, tag: e.v.tag, profile: e.v.profile, bits: e.v.bits, hdr: !!e.v.hdr, width: e.v.w, height: e.v.h, acodec: e.a?.codec || null, channels: e.a?.ch || 0 };
+  // Links can't give text subtitles (that would mean reading the whole file):
+  // only picture subtitles, drawn in by the server, are offered for them.
+  const subs = (e.tracks?.subs || []).filter((t) => !row.ext_url || !t.text);
+  return {
+    container, vcodec: e.v.codec, tag: e.v.tag, profile: e.v.profile, bits: e.v.bits, hdr: !!e.v.hdr, width: e.v.w, height: e.v.h, acodec: e.a?.codec || null, channels: e.a?.ch || 0,
+    // Tracks to choose from (the first audio is the one played by default).
+    audio: e.tracks?.audio?.length > 1 ? e.tracks.audio.map((t) => ({ ...t, def: t.idx === e.a?.idx })) : null,
+    subs: subs.length ? subs : null,
+  };
 }
 
 // ------------------------------------------------------------------ streaming
@@ -610,7 +636,11 @@ export async function serveLive(req, res, row) {
   // when the video has B-frames (it seeks a little early), which put the
   // stream a whole keyframe gap late, behind a hole the player waited at.
   const absolute = req.query.abs === '1';
-  const key = mode === 'transcode' ? `${row.id}|${height}|${start.toFixed(3)}${absolute ? '|abs' : ''}` : null;
+  // a=<track>: another audio track (a second language). sub=<track>: draw
+  // those picture subtitles into the video (only when converting).
+  const audioTrack = (e.tracks?.audio || []).find((t) => String(t.idx) === String(req.query.a)) || e.a;
+  const burn = mode === 'transcode' ? (e.tracks?.subs || []).find((t) => !t.text && String(t.idx) === String(req.query.sub)) : null;
+  const key = mode === 'transcode' ? `${row.id}|${height}|${start.toFixed(3)}${absolute ? '|abs' : ''}|a${audioTrack?.idx ?? ''}|s${burn?.idx ?? ''}` : null;
   const existing = key && sharedFeeds.get(key);
   const share = existing && existing.replayable && !existing.finished && !existing.killed ? existing : null;
   if (mode === 'transcode' && !share && liveTranscodes >= config.maxLiveTranscodes) {
@@ -629,7 +659,7 @@ export async function serveLive(req, res, row) {
   // everything together so no time is below zero.
   // Audio is always made stereo AAC: tiny cost, plays everywhere, and 5.1
   // tracks sound right on laptop speakers and headphones.
-  const audioArgs = !e.a ? [] : ['-map', `0:${e.a.idx}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k'];
+  const audioArgs = !audioTrack ? [] : ['-map', `0:${audioTrack.idx}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k'];
   const maxrate = height >= 1080 ? '8M' : height >= 720 ? '4M' : '2M';
   const videoArgs =
     mode === 'copy'
@@ -637,15 +667,19 @@ export async function serveLive(req, res, row) {
       : [
           '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-maxrate', maxrate, '-bufsize', maxrate.replace('M', '') * 2 + 'M',
           '-g', '48', '-keyint_min', '48', '-sc_threshold', '0', '-profile:v', 'high',
-          // Shrink first (bilinear is plenty for a phone screen), then the
-          // rest of the work happens on the small picture.
-          '-vf', `scale=-2:'min(${height},ih)':flags=bilinear,${toneMap(e.v.hdr, await zscaleAvailable())}format=yuv420p`,
         ];
+  // Shrink first (bilinear is plenty for a phone screen), then the rest of
+  // the work happens on the small picture.
+  const picture = `scale=-2:'min(${height},ih)':flags=bilinear,${toneMap(e.v.hdr, await zscaleAvailable())}format=yuv420p`;
+  // Subtitles drawn on the full-size picture first, so they land where they
+  // were made to be, then everything is shrunk together.
+  const videoMap =
+    mode === 'copy' ? ['-map', `0:${e.v.idx}`] : burn ? ['-filter_complex', `[0:${e.v.idx}][0:${burn.idx}]overlay=eof_action=pass,${picture}[v]`, '-map', '[v]'] : ['-map', `0:${e.v.idx}`, '-vf', picture];
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
     ...(start > 0 ? ['-ss', String(start + (mode === 'copy' ? 0.01 : 0))] : []),
     ...pre, '-i', input,
-    '-map', `0:${e.v.idx}`, ...videoArgs, ...audioArgs,
+    ...videoMap, ...videoArgs, ...audioArgs,
     '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
     ...(absolute ? ['-copyts', ...(e.startTime ? ['-output_ts_offset', String(-e.startTime)] : [])] : []),
     '-avoid_negative_ts', 'make_non_negative',
@@ -657,8 +691,14 @@ export async function serveLive(req, res, row) {
 
 // ------------------------------------------------------------------ subtitles
 const extracting = new Map();
-export async function sharedSubtitles(row) {
+export async function sharedSubtitles(row, track = null) {
   const e = safeJson(row.ext_info);
+  // A chosen embedded text track (files in the shared folder only).
+  if (track !== null && track !== undefined && track !== '') {
+    const t = (e.tracks?.subs || []).find((x) => x.text && String(x.idx) === String(track));
+    if (!t || row.ext_url) return null;
+    return extractText(row, t.idx, cache('subs', `${row.id}.s${t.idx}.vtt`));
+  }
   if (!e.sub) return null;
   if (e.sub.file) {
     const raw = fs.readFileSync(sharedAbs(e.sub.file));
@@ -669,15 +709,44 @@ export async function sharedSubtitles(row) {
   const out = cache('subs', `${row.id}.vtt`);
   if (fs.existsSync(out)) return fs.readFileSync(out, 'utf8');
   if (e.sub.stream === undefined) return null;
-  if (!extracting.has(row.id)) {
+  return extractText(row, e.sub.stream, out);
+}
+
+/** Pull one text subtitle track out of the file as WebVTT (cached). */
+async function extractText(row, idx, out) {
+  if (fs.existsSync(out)) return fs.readFileSync(out, 'utf8');
+  if (!extracting.has(out)) {
     const tmp = `${out}.tmp`;
+    const { input, pre } = mediaInput(row);
     extracting.set(
-      row.id,
-      run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...mediaInput(row).pre, '-i', mediaInput(row).input, '-map', `0:${e.sub.stream}`, '-f', 'webvtt', tmp])
+      out,
+      run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...pre, '-i', input, '-map', `0:${idx}`, '-f', 'webvtt', tmp])
         .then(() => fs.renameSync(tmp, out))
-        .finally(() => extracting.delete(row.id))
+        .finally(() => extracting.delete(out))
     );
   }
-  await extracting.get(row.id);
+  await extracting.get(out);
   return fs.readFileSync(out, 'utf8');
+}
+
+// ------------------------------------------------------------------ track lists for older entries
+// Videos probed before track menus existed get their track list filled in
+// (a quick ffprobe each, one at a time, local files only).
+export function fillTrackLists() {
+  const rows = db.prepare("SELECT id FROM media WHERE ext_path IS NOT NULL AND status = 'ready' AND (ext_info NOT LIKE '%\"tracks\"%' OR ext_info IS NULL)").all();
+  if (!rows.length) return;
+  let i = 0;
+  const next = async () => {
+    const row = rows[i++] && db.prepare('SELECT * FROM media WHERE id = ?').get(rows[i - 1].id);
+    if (!row) return;
+    try {
+      const info = await probe(sharedAbs(row.ext_path));
+      const e = safeJson(row.ext_info);
+      db.prepare('UPDATE media SET ext_info = ? WHERE id = ?').run(JSON.stringify({ ...e, tracks: trackList(info.streams) }), row.id);
+    } catch {
+      /* the file may be gone; the scan deals with that */
+    }
+    setTimeout(next, 50);
+  };
+  next();
 }
