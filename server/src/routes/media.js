@@ -7,7 +7,8 @@ import { config } from '../config.js';
 import { db, newId } from '../db.js';
 import { requireAuth, requireStaff } from '../auth.js';
 import { createMedia, isVideoFile, mediaEvents, srtToVtt, titleFromFilename } from '../media/processor.js';
-import { playbackInfo, safeJson, saveUploadToShared, scanShared, seekPoint, serveDirect, serveLive, sharedEnabled, sharedSubtitles } from '../media/shared.js';
+import { isStreamed, playbackInfo, safeJson, saveUploadToShared, scanShared, seekPoint, serveDirect, serveLive, sharedEnabled, sharedSubtitles } from '../media/shared.js';
+import { relayCount, serveLinkDirect } from '../media/links.js';
 
 const listMedia = db.prepare(`
   SELECT m.*, u.display_name AS uploader_name
@@ -39,8 +40,10 @@ export function serializeMedia(row) {
     folderId: row.folder_id || null,
     // Videos from the server's shared folder are streamed in place; `play`
     // tells the player which codecs it holds so it can pick how to play it.
-    shared: !!row.ext_path,
-    play: row.ext_path ? playbackInfo(row) : null,
+    shared: isStreamed(row),
+    play: isStreamed(row) ? playbackInfo(row) : null,
+    // Played from a link; `relay`: through a viewer's browser (see links.js).
+    link: row.ext_url ? { url: row.ext_url, relay: safeJson(row.ext_info).link?.mode === 'relay', relays: relayCount(row.id) } : null,
     uploader: row.uploader_name ? { id: row.uploader_id, displayName: row.uploader_name } : null,
     createdAt: row.created_at,
   };
@@ -115,6 +118,7 @@ mediaRouter.post('/rescan', requireStaff, async (req, res) => {
 mediaRouter.get('/:id/stream', (req, res) => {
   const row = getMedia.get(req.params.id);
   if (!row || row.status !== 'ready') return res.status(404).json({ error: 'Not ready' });
+  if (row.ext_url) return serveLinkDirect(req, res, row).catch(() => res.destroy());
   if (row.ext_path) return serveDirect(req, res, row);
   res.sendFile(mediaPath(row, row.video_file), { headers: { 'Cache-Control': 'private, max-age=3600' } });
 });
@@ -122,7 +126,7 @@ mediaRouter.get('/:id/stream', (req, res) => {
 // Shared-folder videos the device cannot play as-is: repackaged or converted live.
 mediaRouter.get('/:id/seekpoint', async (req, res) => {
   const row = getMedia.get(req.params.id);
-  if (!row?.ext_path || row.status !== 'ready') return res.status(404).json({ error: 'Not ready' });
+  if (!isStreamed(row) || row.status !== 'ready') return res.status(404).json({ error: 'Not ready' });
   try {
     res.json({ start: await seekPoint(row, req.query.t, req.query.mode) });
   } catch (err) {
@@ -132,14 +136,14 @@ mediaRouter.get('/:id/seekpoint', async (req, res) => {
 
 mediaRouter.get('/:id/live', (req, res, next) => {
   const row = getMedia.get(req.params.id);
-  if (!row?.ext_path || row.status !== 'ready') return res.status(404).json({ error: 'Not ready' });
+  if (!isStreamed(row) || row.status !== 'ready') return res.status(404).json({ error: 'Not ready' });
   serveLive(req, res, row).catch(next);
 });
 
 mediaRouter.get('/:id/thumb', (req, res) => {
   const row = getMedia.get(req.params.id);
   if (!row?.thumb_file) return res.status(404).end();
-  if (row.ext_path) return res.sendFile(path.join(config.cacheDir, 'thumbs', `${row.id}.jpg`), { headers: { 'Cache-Control': 'private, max-age=86400' } });
+  if (isStreamed(row)) return res.sendFile(path.join(config.cacheDir, 'thumbs', `${row.id}.jpg`), { headers: { 'Cache-Control': 'private, max-age=86400' } });
   res.sendFile(mediaPath(row, row.thumb_file), { headers: { 'Cache-Control': 'private, max-age=86400' } });
 });
 

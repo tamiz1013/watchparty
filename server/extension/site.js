@@ -11,7 +11,17 @@
     } catch {
       return; // the extension was reloaded or removed
     }
-    port.onMessage.addListener((msg) => window.postMessage({ wpExt: 'out', ...msg }, location.origin));
+    port.onMessage.addListener((msg) => {
+      // Video-link pieces arrive as base64 (extension messages are JSON): hand
+      // the page real bytes.
+      if (msg.type === 'fetched' && typeof msg.data === 'string') {
+        const bin = atob(msg.data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return window.postMessage({ wpExt: 'out', ...msg, data: bytes.buffer }, location.origin, [bytes.buffer]);
+      }
+      window.postMessage({ wpExt: 'out', ...msg }, location.origin);
+    });
     port.onDisconnect.addListener(() => {
       port = null;
       setTimeout(connect, 1000);

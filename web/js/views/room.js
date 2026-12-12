@@ -6,6 +6,7 @@ import { LocalPlayer } from '../players/local.js';
 import { YouTubeEmbedPlayer, youtubeId } from '../players/youtube-embed.js';
 import { NetflixPlayer } from '../players/netflix.js';
 import { netflixHelper } from '../netflix-ext.js';
+import { addLink, offerRelay, onRead } from '../links.js';
 import { Voice } from '../voice.js';
 import { openLibrary } from '../library.js';
 import { playlistFor } from '../episodes.js';
@@ -308,6 +309,8 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
       playlistFor(source.mediaId)
         .then((pl) => localPlayer === p && p.source?.mediaId === source.mediaId && p.setPlaylist(pl))
         .catch(() => {});
+      // A link only some of us can open: if my connection can, I relay it too.
+      if (source.link?.relay) offerRelay(source);
     } else if (source.kind === 'netflix') {
       const p = ensureNetflix();
       p.load(source);
@@ -337,7 +340,7 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
       card('youtube', icon('play'), 'YouTube', 'Videos & live', () => openSite('youtube')),
       card('ytmusic', icon('music'), 'YouTube Music', 'Listen together', () => openSite('ytmusic')),
       card('netflix', 'N', 'Netflix', 'With your own account', () => openNetflix()),
-      card('link', icon('link'), 'Paste a link', 'YouTube or Netflix', () => openLink())
+      card('link', icon('link'), 'Paste a link', 'YouTube, Netflix or a video file', () => openLink())
     );
   }
 
@@ -389,13 +392,13 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   function netflixInstallHelp() {
     const step = (n, ...body) => h('li', h('b', `${n}.`), ' ', ...body);
     modal({
-      title: 'Add the Netflix helper',
-      description: 'Netflix plays in your own Netflix tab, signed in to your own Netflix account, and this helper keeps it in step with the room. Everyone watching needs their own Netflix account and the helper. It works in Chrome, Edge and Brave on a computer.',
+      title: 'Add the WatchParty helper',
+      description: 'A small add-on for Chrome, Edge and Brave on a computer. Netflix plays in your own Netflix tab (signed in to your own account) and the helper keeps it in step with the room; everyone watching Netflix needs their own account and the helper. It also passes on video links that only your internet connection can open (like your ISP’s FTP server), so friends can watch them too.',
       body: h(
         'ol.nf-steps',
         step(1, h('a', { href: '/netflix-helper.zip', download: 'watchparty-netflix.zip' }, 'Download the helper'), ' and unzip it (double-click the file).'),
         step(2, 'Open ', h('code', 'chrome://extensions'), ' in a new tab (', h('code', 'edge://extensions'), ' in Edge) and turn on ', h('b', 'Developer mode'), ' (top right).'),
-        step(3, 'Click ', h('b', 'Load unpacked'), ' and choose the ', h('code', 'watchparty-netflix'), ' folder.'),
+        step(3, 'Click ', h('b', 'Load unpacked'), ' and choose the ', h('code', 'watchparty-netflix'), ' folder. (Updating? Remove the old helper there first, then load the new folder.)'),
         step(4, 'Come back here and reload this page. Sign in to Netflix in Chrome if you haven’t already.')
       ),
       actions: [
@@ -408,21 +411,42 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
   async function openLink(hint) {
     const url = await prompt({
       title: hint === 'ytmusic' ? 'Listen together' : 'Watch a link together',
-      description: 'Paste a YouTube, YouTube Music or Netflix link.',
+      description: 'Paste a YouTube, YouTube Music or Netflix link, or a link to a video file (say a movie on an FTP server, ending in .mkv or .mp4).',
       label: 'Link',
-      placeholder: hint === 'ytmusic' ? 'https://music.youtube.com/watch?v=…' : 'https://www.youtube.com/watch?v=…',
+      placeholder: hint === 'ytmusic' ? 'https://music.youtube.com/watch?v=…' : 'https://www.youtube.com/watch?v=… or http://…/movie.mkv',
       confirm: 'Open for everyone',
+      maxlength: 2048, // FTP-server movie links are long
     });
     if (!url) return;
-    const full = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    const trimmed = url.trim();
+    const full = /^https?:\/\//i.test(trimmed) ? trimmed : `${/^(\d+\.){3}\d+([:/]|$)/.test(trimmed) ? 'http' : 'https'}://${trimmed}`;
     const kind = classify(full);
     if (!kind) return toast('That is not a valid link', 'error');
     if (kind === 'netflix') {
       if (!netflixId(full)) return toast('Paste a link to a Netflix title (netflix.com/watch/…)', 'error', 5000);
       return openNetflix(canonicalUrl(full));
     }
+    if (kind === 'web') return playLink(full);
     if (!youtubeId(full)) return toast('Paste a link to a YouTube video (one with “watch?v=” or youtu.be)', 'error', 5000);
     load({ kind, url: canonicalUrl(full), title: SITES[kind]?.label || 'Video' });
+  }
+
+  /** A link to a video file: the server streams it to everyone. */
+  async function playLink(url) {
+    const wait = toast('Opening the link…', 'info', 90000);
+    try {
+      const item = await addLink(url);
+      wait.close();
+      await load({ kind: 'library', mediaId: item.id, title: item.title });
+      if (item.link?.relay) toast('Only your internet connection can open this link, so your browser passes the video on to everyone. Keep this tab open while you watch.', 'info', 10000);
+    } catch (err) {
+      wait.close();
+      const needsHelper = /can’t open that link/.test(err.message) && netflixHelper.supported && !netflixHelper.canFetch;
+      const old = netflixHelper.installed && !netflixHelper.canFetch;
+      toast(old ? `${err.message} Your WatchParty helper is an older version: download it again and press its reload button in chrome://extensions.` : err.message, 'error', 15000, {
+        actions: needsHelper ? [{ label: old ? 'Update the helper' : 'Add the helper', primary: true, onClick: () => netflixInstallHelp() }] : [],
+      });
+    }
   }
 
   // ---------------------------------------------------------------- chat
@@ -794,9 +818,13 @@ export async function renderRoom(root, { roomId, onLeave, onSettings, startWith 
     const prevKey = sourceKey(sync.state?.source);
     sync.setState(res.state, { fromServer: false });
     if (sourceKey(res.state.source) !== prevKey || !(localPlayer || embedPlayer || netflixPlayer)) applySource(res.state.source);
+    // Back after a reload or a dropped connection: relay the room's link again.
+    if (res.state.source?.link?.relay) offerRelay(res.state.source);
   }
 
   // ---------------------------------------------------------------- socket events
+  // The server asks this browser for a piece of a video link it relays.
+  on('link:read', onRead);
   on('player:state', (state) => {
     const prevKey = sourceKey(sync.state?.source);
     sync.setState(state);

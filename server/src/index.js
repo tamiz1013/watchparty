@@ -14,6 +14,7 @@ import { attachRealtime, roomsRouter, usersRouter } from './realtime.js';
 import { resumePending, watchInbox } from './media/processor.js';
 import { importInboxToShared, sharedEnabled, startSharedSync } from './media/shared.js';
 import { helperAvailable, helperZip } from './extension.js';
+import { internalLinkRoute } from './media/links.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -87,6 +88,9 @@ function webBuildId(dir) {
   walk(dir);
   return hash.digest('hex').slice(0, 10);
 }
+// ffmpeg reading a video link that a viewer's browser relays (secret-guarded).
+app.get('/internal/link/:id', internalLinkRoute);
+
 // The Netflix helper extension, made for this site's address.
 if (helperAvailable()) {
   app.get('/netflix-helper.zip', (req, res) => {

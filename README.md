@@ -1,6 +1,6 @@
 # 🎬 WatchParty
 
-Watch **your own video files, YouTube, YouTube Music and Netflix** together with friends, in sync, with **voice chat, text chat and emoji reactions**. It's a website: open your server's address on a phone or computer and you're in. There's nothing to install (Netflix needs a small Chrome helper, see below).
+Watch **your own video files, video links (like a movie on an FTP server), YouTube, YouTube Music and Netflix** together with friends, in sync, with **voice chat, text chat and emoji reactions**. It's a website: open your server's address on a phone or computer and you're in. There's nothing to install (Netflix needs a small Chrome helper, see below).
 
 ```
 ┌──────────── Any browser: phone, tablet, computer ─────────────┐
@@ -28,6 +28,9 @@ Watch **your own video files, YouTube, YouTube Music and Netflix** together with
 - **Watch on your own:** pick anything from the library to play without a room. It picks up where you stopped, and the home page shows **Continue watching** and **Recently added**. **Watch together** turns it into a room at the same spot.
 - **Add to Home Screen** on a phone for an app-like icon.
 - **YouTube / YouTube Music:** paste a link and it plays for everyone through YouTube's own player.
+- **Video links:** paste a link to a video file (say `http://…/Movie (2011) 1080p.mkv` on your ISP's FTP server) in **Paste a link** and the room watches it like a library video: the server streams it, copies the picture, turns 5.1 AC3/DTS sound into AAC, converts it for phones, and seeking works. Links aren't added to the library.
+  - **Links only your own connection can open** (ISP FTP servers like `172.16.x.x` are usually open only to that ISP's customers): if the server can't reach the link but your browser can, the **WatchParty helper** in your Chrome reads the file and passes it on to the server, which streams it to everyone. Keep that tab open while you watch; it uses your upload speed (roughly the movie's bitrate, about 5 Mbps for a 1080p movie). Anyone else in the room who can open the link relays too, so the movie keeps going if one of you leaves.
+  - The server never opens its own addresses (`localhost`, its own IPs) for a link.
 - **Netflix** (Chrome, Edge or Brave on a computer): Netflix can't play inside another website, so it plays in each viewer's **own Netflix tab**, signed in to their own Netflix account, and the **WatchParty Netflix helper** (a small Chrome extension, downloaded from your own site) keeps that tab in step with the room.
   - Pick **Netflix** in a room: Netflix opens on Browse in a new tab. Pick a title there and it starts for everyone; friends get a **Watch on Netflix** button. When Netflix moves on to the next episode, the room follows.
   - Play, pause and seek in the Netflix tab and everyone follows. Room notes ("Sam paused") and friends' chat messages pop up over the Netflix video. Keep the room tab open for chat and voice.
@@ -73,6 +76,8 @@ Late joiners and slow connections catch up on their own.
 | Someone is constantly "behind" | Their connection is slow: pick 720p or 480p in the quality menu. |
 | A video won't start | Check `docker compose logs -f app`. 4K files being converted live need a moment. |
 | YouTube ads desync someone | Normal: ads are per person. Sync resumes when the ad ends. |
+| A video link says "The server can’t open that link" | The server's internet connection can't reach it. Add the WatchParty helper in Chrome (Watch → Netflix → How to add it) on a computer whose connection can open the link, reload, and paste it again. |
+| A video link plays for nobody | The person relaying it closed their tab. Anyone whose connection can open it: reload the room page. |
 | Netflix: "Add the Netflix helper first" | Install the helper (see above) and reload the room page. It only works in Chrome, Edge or Brave on a computer. |
 | Netflix tab doesn't follow the room | Open Netflix from the room's **Watch on Netflix** button, so the helper links that tab to the room. Only one room tab and one Netflix tab are linked at a time. |
 
@@ -80,7 +85,7 @@ Late joiners and slow connections catch up on their own.
 
 ```
 server/   Node.js: Express + Socket.IO + SQLite + ffmpeg   (npm test = end-to-end tests)
-  extension/  the Netflix helper (Chrome extension), served as /netflix-helper.zip
+  extension/  the WatchParty helper (Chrome extension: Netflix + video-link relay), served as /netflix-helper.zip
 web/      the website (vanilla JS, no build step), served by the server
 deploy/   docker-compose files, install.sh (VPS), deploy-home.sh (home server)
 ```

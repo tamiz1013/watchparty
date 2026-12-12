@@ -237,9 +237,9 @@ export function modal({ title, description, body, actions = [], wide = false, on
   return { close, el: form };
 }
 
-export function prompt({ title, description, label, value = '', placeholder = '', confirm = 'Save' }) {
+export function prompt({ title, description, label, value = '', placeholder = '', confirm = 'Save', maxlength = 200 }) {
   return new Promise((resolve) => {
-    const input = h('input.input', { value, placeholder, maxlength: 200 });
+    const input = h('input.input', { value, placeholder, maxlength });
     modal({
       title,
       description,

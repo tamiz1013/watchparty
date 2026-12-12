@@ -37,7 +37,10 @@ chrome.runtime.onConnect.addListener(async (port) => {
     if (map.get(tabId) === port) map.delete(tabId);
   });
   if (port.name === 'site') {
-    port.onMessage.addListener((msg) => fromSite(tabId, msg).catch(() => {}));
+    port.onMessage.addListener((msg) => {
+      if (msg.cmd === 'fetch') return relayFetch(port, msg);
+      fromSite(tabId, msg).catch(() => {});
+    });
     port.postMessage({ type: 'link', open: link?.site === tabId && netflix.has(link.netflix) });
   } else {
     port.onMessage.addListener((msg) => {
@@ -46,6 +49,64 @@ chrome.runtime.onConnect.addListener(async (port) => {
     });
   }
 });
+
+// ---- video links: read a piece of a video file the room's server can't reach
+// (an ISP's own FTP server, a box on this network) and hand it to the room
+// page, which passes it on to the server. Only byte ranges of the link the
+// page asks for; nothing is kept.
+function base64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function relayFetch(port, { rid, url, start, end }) {
+  const reply = (msg) => {
+    try {
+      port.postMessage({ type: 'fetched', rid, ...msg });
+    } catch {
+      /* the page went away */
+    }
+  };
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('not a web link');
+    start = Math.max(0, Math.floor(Number(start) || 0));
+    end = Math.max(start, Math.floor(Number(end) || 0));
+    const want = end - start + 1;
+    if (want > 4 * 1024 * 1024) throw new Error('piece too big');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    const res = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, credentials: 'omit', cache: 'no-store', signal: ctrl.signal });
+    const total = Number(/\/(\d+)\s*$/.exec(res.headers.get('content-range') || '')?.[1] || (res.status === 200 ? res.headers.get('content-length') : 0) || 0);
+    // A server that ignores Range sends the whole file: read only what we need.
+    let skip = res.status === 206 ? 0 : start;
+    const out = new Uint8Array(want);
+    let got = 0;
+    const reader = res.body.getReader();
+    while (got < want) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      let v = value;
+      if (skip) {
+        if (v.length <= skip) {
+          skip -= v.length;
+          continue;
+        }
+        v = v.subarray(skip);
+        skip = 0;
+      }
+      const n = Math.min(v.length, want - got);
+      out.set(v.subarray(0, n), got);
+      got += n;
+    }
+    reader.cancel().catch(() => {});
+    clearTimeout(timer);
+    reply({ status: res.status, contentType: res.headers.get('content-type'), total, data: base64(out.subarray(0, got)) });
+  } catch (err) {
+    reply({ error: err.name === 'AbortError' ? 'timed out' : err.message || 'failed' });
+  }
+}
 
 async function focusNetflix() {
   const tab = await chrome.tabs.update(link.netflix, { active: true });

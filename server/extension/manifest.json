@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "WatchParty Netflix helper",
-  "version": "1.0.0",
-  "description": "Watch Netflix together in a WatchParty room: keeps your Netflix tab in step with the room.",
+  "name": "WatchParty helper",
+  "version": "1.1.0",
+  "description": "Watch Netflix and video links together in a WatchParty room: keeps your Netflix tab in step with the room, and passes on video links only your own internet connection can open.",
   "icons": { "128": "icon.png" },
   "permissions": ["storage"],
+  "host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js" },
   "content_scripts": [
     { "matches": ["SITE_MATCHES"], "js": ["site.js"], "run_at": "document_start" },

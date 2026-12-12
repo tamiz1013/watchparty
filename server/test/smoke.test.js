@@ -461,3 +461,56 @@ test('the Netflix helper downloads as a zip made for this site', async () => {
   const list = execFileSync('unzip', ['-Z1', file], { encoding: 'utf8' });
   for (const name of ['background.js', 'netflix-page.js', 'netflix-relay.js', 'site.js', 'icon.png']) assert.match(list, new RegExp(`watchparty-netflix/${name}`));
 });
+
+test('video links: blocked addresses, relay through a viewer’s browser, streaming', { timeout: 60000 }, async () => {
+  const sa = io(BASE, { auth: { token: alice.token }, transports: ['websocket'] });
+  const sb = io(BASE, { auth: { token: bob.token }, transports: ['websocket'] });
+  await Promise.all([once(sa, 'connect'), once(sb, 'connect')]);
+  assert.match((await emit(sa, 'link:add', { url: 'http://127.0.0.1:9/movie.mkv' })).error, /not allowed/);
+  assert.match((await emit(sa, 'link:add', { url: 'ftp://example.com/movie.mkv' })).error, /http/);
+
+  // A movie only Alice's connection can reach (the name doesn't resolve for
+  // the server): her browser relays the pieces the server asks for.
+  const file = path.join(DATA, 'link-movie.mkv');
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=20', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=20', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '48', '-c:a', 'ac3', '-ac', '6', '-shortest', file]);
+  const bytes = fs.readFileSync(file);
+  const url = 'http://movies.invalid/Films/Test%20Movie%20(2020)%201080p.mkv';
+  let reads = 0;
+  sa.on('link:read', ({ url: u, start, end }, ack) => {
+    reads++;
+    if (u !== url) return ack({ error: 'unknown link' });
+    ack({ status: 206, type: 'application/octet-stream', total: bytes.length, data: bytes.subarray(start, end + 1) });
+  });
+  assert.match((await emit(sb, 'link:add', { url })).error, /can’t open that link/, 'nobody can reach it yet');
+  const res = await emit(sa, 'link:add', { url, canRelay: true });
+  assert.ok(res.ok, res.error);
+  assert.equal(res.item.title, 'Test Movie (2020)');
+  assert.equal(res.item.link.relay, true);
+  assert.equal(res.item.play.acodec, 'ac3');
+  assert.ok(Math.abs(res.item.duration - 20) < 1);
+  assert.ok(reads > 0);
+  // Bob adds the same link: Alice's relay serves it.
+  assert.equal((await emit(sb, 'link:add', { url })).item.id, res.item.id);
+  // Not in the library list.
+  assert.ok(!(await api('/api/media', { token: alice.token })).data.items.some((m) => m.id === res.item.id));
+  // It streams: picture copied, sound made AAC; and plays as a room source.
+  const live = await fetch(`${BASE}/api/media/${res.item.id}/live?mode=copy&start=5&abs=1`, { headers: { Authorization: `Bearer ${bob.token}` } });
+  assert.equal(live.status, 200);
+  const out = path.join(DATA, 'link-out.mp4');
+  fs.writeFileSync(out, Buffer.from(await live.arrayBuffer()));
+  const probed = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', out], { encoding: 'utf8' });
+  assert.match(probed, /h264/);
+  assert.match(probed, /aac/);
+  const direct = await fetch(`${BASE}/api/media/${res.item.id}/stream`, { headers: { Authorization: `Bearer ${bob.token}`, Range: 'bytes=100-199' } });
+  assert.equal(direct.status, 206);
+  assert.deepEqual(Buffer.from(await direct.arrayBuffer()), bytes.subarray(100, 200));
+  await emit(sa, 'room:join', { roomId });
+  const st = once(sa, 'player:state');
+  assert.ok((await emit(sa, 'player:load', { source: { kind: 'library', mediaId: res.item.id } })).ok);
+  assert.equal((await st).source.link.relay, true);
+  // Alice leaves: nobody can open it any more, so a new add is refused.
+  sa.close();
+  await sleep(200);
+  assert.match((await emit(sb, 'link:add', { url })).error, /can’t open that link/);
+  sb.close();
+});

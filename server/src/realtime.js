@@ -5,6 +5,7 @@ import { db, newId, publicUser } from './db.js';
 import { requireAuth, requireMember, verifyToken } from './auth.js';
 import { getMediaById } from './routes/media.js';
 import { mediaEvents } from './media/processor.js';
+import { addLink, dropRelayer, offerRelay } from './media/links.js';
 
 /*
  * Playback model
@@ -222,6 +223,7 @@ function sanitizeSource(src) {
     out.hasSubtitles = media.hasSubtitles;
     out.shared = media.shared;
     out.play = media.play;
+    if (media.link) out.link = { url: media.link.url, relay: media.link.relay };
   } else {
     let url;
     try {
@@ -709,7 +711,20 @@ export function attachRealtime(server) {
       io.to(to).emit('rtc:signal', { from: socket.id, data });
     });
 
+    // ---- video links (see media/links.js)
+    socket.on('link:add', async ({ url, canRelay } = {}, ack) => {
+      try {
+        const id = await addLink(url, { user, socket, canRelay: !!canRelay });
+        ack?.({ ok: true, item: getMediaById(id) });
+      } catch (err) {
+        ack?.({ error: err.expose ? err.message : 'That link could not be opened' });
+      }
+    });
+    // My browser can open this link too: it may relay it.
+    socket.on('link:offer', ({ mediaId } = {}, ack) => ack?.({ ok: offerRelay(socket, mediaId) }));
+
     socket.on('disconnect', () => {
+      dropRelayer(socket);
       leaveRoom();
       const mine = sockets.get(user.id);
       mine?.delete(socket);

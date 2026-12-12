@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { config } from '../config.js';
 import { db, newId } from '../db.js';
 import { isVideoFile, mediaEvents, moveFile, probe, run, srtToVtt, titleFromFilename } from './processor.js';
+import { linkInput } from './links.js';
 
 /*
  * Shared folder
@@ -37,6 +38,18 @@ fs.mkdirSync(cache('thumbs'), { recursive: true });
 fs.mkdirSync(cache('subs'), { recursive: true });
 
 export const sharedEnabled = () => !!config.sharedDir;
+
+/**
+ * Where ffmpeg reads a streamed video from: a file in the shared folder, or
+ * a video link (see links.js). `pre` goes before -i.
+ */
+export function mediaInput(row) {
+  if (row.ext_url) return linkInput(row);
+  return { input: sharedAbs(row.ext_path), pre: [] };
+}
+
+/** Streamed in place (shared folder or link) rather than converted on upload. */
+export const isStreamed = (row) => !!(row?.ext_path || row?.ext_url);
 
 export function sharedAbs(rel) {
   const root = config.sharedDir;
@@ -379,20 +392,13 @@ function toneMap(hdr, zscale) {
   return hdr && zscale ? 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,' : '';
 }
 
-async function probeOne(id) {
-  const row = db.prepare('SELECT * FROM media WHERE id = ?').get(id);
-  if (!row?.ext_path) return;
-  db.prepare("UPDATE media SET status = 'processing', progress = 0 WHERE id = ?").run(id);
-  const abs = sharedAbs(row.ext_path);
-  const st = fs.statSync(abs);
-  const info = await probe(abs);
+/** What a streamed video holds (from ffprobe's JSON): codecs, tracks, length. */
+export function describe(info) {
   const video = info.streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
   if (!video) throw new Error('No video stream found in this file');
   const audio = pickAudio(info.streams);
   const bits = Number(video.bits_per_raw_sample) || (/10|12/.test(video.pix_fmt || '') ? 10 : 8);
   const duration = Number(info.format?.duration || video.duration || 0);
-  const siblings = fs.readdirSync(path.dirname(abs)).filter((n) => isVideoFile(n) && !SAMPLE.test(n)).length;
-  const sidecar = findSidecar(row.ext_path, siblings === 1);
   const textSub = info.streams.find((s) => s.codec_type === 'subtitle' && TEXT_SUBS.has(s.codec_name) && /^(en|eng|)$/i.test(s.tags?.language || ''));
   const hdr = HDR_TRANSFERS.has(video.color_transfer);
   const ext = {
@@ -400,15 +406,34 @@ async function probeOne(id) {
     startTime: Number(info.format?.start_time || 0) || 0,
     v: { idx: video.index, codec: video.codec_name, tag: video.codec_tag_string, profile: video.profile, pixFmt: video.pix_fmt, bits, hdr, w: video.width, h: video.height },
     a: audio ? { idx: audio.index, codec: audio.codec_name, ch: audio.channels } : null,
-    sub: sidecar ? { file: sidecar } : textSub ? { stream: textSub.index } : null,
+    sub: textSub ? { stream: textSub.index } : null,
   };
+  return { video, duration, hdr, ext, textSub };
+}
+
+/** Thumbnail from 10% in (at most 5 minutes in). */
+export async function makeThumb(id, { input, pre = [] }, duration, ext) {
+  const at = duration ? Math.min(duration * 0.1, 300) : 5;
+  const out = cache('thumbs', `${id}.jpg`);
+  await run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(at), ...pre, '-i', input, '-map', `0:${ext.v.idx}`, '-frames:v', '1', '-vf', `${toneMap(ext.v.hdr, await zscaleAvailable())}scale=640:-2,format=yuvj420p`, '-q:v', '4', out]);
+}
+
+async function probeOne(id) {
+  const row = db.prepare('SELECT * FROM media WHERE id = ?').get(id);
+  if (!row?.ext_path) return;
+  db.prepare("UPDATE media SET status = 'processing', progress = 0 WHERE id = ?").run(id);
+  const abs = sharedAbs(row.ext_path);
+  const st = fs.statSync(abs);
+  const info = await probe(abs);
+  const { video, duration, hdr, ext, textSub } = describe(info);
+  const siblings = fs.readdirSync(path.dirname(abs)).filter((n) => isVideoFile(n) && !SAMPLE.test(n)).length;
+  const sidecar = findSidecar(row.ext_path, siblings === 1);
+  ext.sub = sidecar ? { file: sidecar } : textSub ? { stream: textSub.index } : null;
 
   // Thumbnail (from 10% in, at most 5 minutes in).
   let thumb = null;
   try {
-    const at = duration ? Math.min(duration * 0.1, 300) : 5;
-    const out = cache('thumbs', `${id}.jpg`);
-    await run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(at), '-i', abs, '-map', `0:${video.index}`, '-frames:v', '1', '-vf', `${toneMap(hdr, await zscaleAvailable())}scale=640:-2,format=yuvj420p`, '-q:v', '4', out]);
+    await makeThumb(id, { input: abs }, duration, ext);
     thumb = 'cache';
   } catch {
     /* thumbnail is optional */
@@ -434,7 +459,8 @@ export function safeJson(text) {
 export function playbackInfo(row) {
   const e = safeJson(row.ext_info);
   if (!e.v) return null;
-  const container = /mp4|mov|m4a|3gp/.test(e.container) ? 'mp4' : /matroska|webm/.test(e.container) ? (/webm/.test(path.extname(row.ext_path)) ? 'webm' : 'mkv') : e.container.split(',')[0];
+  const name = row.ext_path || (row.ext_url ? new URL(row.ext_url).pathname : '');
+  const container = /mp4|mov|m4a|3gp/.test(e.container) ? 'mp4' : /matroska|webm/.test(e.container) ? (/webm/.test(path.extname(name)) ? 'webm' : 'mkv') : e.container.split(',')[0];
   return { container, vcodec: e.v.codec, tag: e.v.tag, profile: e.v.profile, bits: e.v.bits, hdr: !!e.v.hdr, width: e.v.w, height: e.v.h, acodec: e.a?.codec || null, channels: e.a?.ch || 0 };
 }
 
@@ -483,9 +509,9 @@ export async function seekPoint(row, t, mode) {
   const e = safeJson(row.ext_info);
   const target = Math.max(0, Number(t) || 0);
   if (mode !== 'copy' || target < 0.5) return mode === 'copy' ? 0 : target;
-  const abs = sharedAbs(row.ext_path);
+  const { input, pre } = mediaInput(row);
   const from = Math.max(0, target - 20) + e.startTime;
-  const out = await run(config.ffprobe, ['-v', 'error', '-select_streams', String(e.v.idx), '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', '-read_intervals', `${from}%${target + e.startTime + 0.05}`, abs]);
+  const out = await run(config.ffprobe, ['-v', 'error', ...pre, '-select_streams', String(e.v.idx), '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', '-read_intervals', `${from}%${target + e.startTime + 0.05}`, input]);
   let best = null;
   for (const line of out.split('\n')) {
     const [pts, flags] = line.split(',');
@@ -594,7 +620,7 @@ export async function serveLive(req, res, row) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'HEAD') return res.end();
   if (share) return subscribe(share, res);
-  const abs = sharedAbs(row.ext_path);
+  const { input, pre } = mediaInput(row);
   // Sound and picture in step: ffmpeg's fragmented MP4 started every track at
   // zero on its own, which dropped a file's audio delay and left pictures with
   // B-frames a few frames late. frag_discont writes each track's real start,
@@ -618,7 +644,7 @@ export async function serveLive(req, res, row) {
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
     ...(start > 0 ? ['-ss', String(start + (mode === 'copy' ? 0.01 : 0))] : []),
-    '-i', abs,
+    ...pre, '-i', input,
     '-map', `0:${e.v.idx}`, ...videoArgs, ...audioArgs,
     '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
     ...(absolute ? ['-copyts', ...(e.startTime ? ['-output_ts_offset', String(-e.startTime)] : [])] : []),
@@ -647,7 +673,7 @@ export async function sharedSubtitles(row) {
     const tmp = `${out}.tmp`;
     extracting.set(
       row.id,
-      run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', sharedAbs(row.ext_path), '-map', `0:${e.sub.stream}`, '-f', 'webvtt', tmp])
+      run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...mediaInput(row).pre, '-i', mediaInput(row).input, '-map', `0:${e.sub.stream}`, '-f', 'webvtt', tmp])
         .then(() => fs.renameSync(tmp, out))
         .finally(() => extracting.delete(row.id))
     );
